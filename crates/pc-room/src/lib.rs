@@ -33,6 +33,10 @@ pub struct BotJob {
     pub view: Value,
     /// `Bot` or `Llm`; a disconnected human is played as `Bot { Normal }`.
     pub kind: SeatKind,
+    /// Extra wait before acting, so clients can finish an animation
+    /// (e.g. 掼蛋 进贡/还贡) before play continues.
+    #[serde(default)]
+    pub pause_ms: u32,
 }
 
 // Outputs are consumed immediately; boxing would only add allocations.
@@ -88,8 +92,13 @@ pub struct Room {
     seq: u64,
     next_job: u64,
     pending: HashMap<Seat, u64>,
+    /// Pause for the next bot jobs (set by events that clients animate).
+    pause_ms: u32,
     out: Vec<Output>,
 }
+
+/// How long clients take to animate a 进贡/还贡 exchange.
+const TRIBUTE_ANIMATION_MS: u32 = 2200;
 
 fn bot_seat(level: Level) -> SeatInfo {
     SeatInfo { kind: SeatKind::Bot { level }, occupant: None, name: String::new(), connected: true }
@@ -118,6 +127,7 @@ impl Room {
             seq: 0,
             next_job: 1,
             pending: HashMap::new(),
+            pause_ms: 0,
             out: Vec::new(),
         };
         room.resize_seats(game.meta().default_players as usize);
@@ -455,6 +465,9 @@ impl Room {
         }
         self.seq += 1;
         self.pending.remove(&seat);
+        if events.iter().any(|e| matches!(e["type"].as_str(), Some("tributes" | "returns" | "antiTribute"))) {
+            self.pause_ms = TRIBUTE_ANIMATION_MS;
+        }
         self.broadcast_game(&events, Some(seat));
         Ok(())
     }
@@ -475,6 +488,8 @@ impl Room {
         if session.outcome().is_some() {
             return;
         }
+        // The pause applies to the jobs scheduled right after the event.
+        let had_pause = self.pause_ms > 0;
         for seat in session.to_act() {
             if self.pending.contains_key(&seat) {
                 continue;
@@ -489,7 +504,11 @@ impl Room {
                 game: self.game.meta().id,
                 view: session.view(Some(seat)),
                 kind,
+                pause_ms: self.pause_ms,
             }));
+        }
+        if had_pause {
+            self.pause_ms = 0;
         }
     }
 

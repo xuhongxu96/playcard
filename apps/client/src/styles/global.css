@@ -496,3 +496,37 @@ h3 {
     font-size: 12px;
   }
 }
+
+/* 进贡 / 还贡 */
+.tribute-flight {
+  position: absolute;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+.tribute-flight .pc-card {
+  filter: drop-shadow(0 0 10px rgba(242, 193, 78, 0.9)) drop-shadow(0 8px 16px rgba(0, 0, 0, 0.45));
+}
+.tag.tribute {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.tag.return {
+  background: #74c0fc;
+  color: #0b2540;
+}
+.hand-card.fresh .pc-card {
+  animation: fresh-card 1s ease-in-out 3;
+}
+@keyframes fresh-card {
+  0%,
+  100% {
+    filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28));
+  }
+  50% {
+    filter: drop-shadow(0 0 12px rgba(242, 193, 78, 1)) drop-shadow(0 2px 3px rgba(0, 0, 0, 0.28));
+  }
+}

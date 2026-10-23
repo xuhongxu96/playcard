@@ -219,11 +219,13 @@ pub fn tribute_candidates(rules: &Rules, hand: &[Card]) -> Vec<Card> {
     out
 }
 
-/// Cards a tribute receiver may hand back: natural rank ≤ 10 (any card if none).
-pub fn return_candidates(hand: &[Card]) -> Vec<Card> {
+/// Cards a tribute receiver may hand back: rank 10 or lower; if the whole
+/// hand is above 10, only the smallest card(s).
+pub fn return_candidates(rules: &Rules, hand: &[Card]) -> Vec<Card> {
     let mut low: Vec<Card> = hand.iter().filter(|c| !c.is_joker() && c.rank <= TEN).copied().collect();
     if low.is_empty() {
-        low = hand.to_vec();
+        let min = hand.iter().map(|c| rules.order(*c)).min();
+        low = hand.iter().filter(|c| Some(rules.order(**c)) == min).copied().collect();
     }
     low.dedup();
     low
@@ -287,6 +289,8 @@ mod tests {
         let r = Rules { level: 7 };
         let hand = cards("7H 7S 3D AS");
         assert_eq!(tribute_candidates(&r, &hand), cards("7S"));
-        assert_eq!(return_candidates(&cards("JS 3D AS")), cards("3D"));
+        assert_eq!(return_candidates(&r, &cards("JS 3D AS")), cards("3D"));
+        // Nothing of rank ≤ 10: only the smallest card may go back.
+        assert_eq!(return_candidates(&r, &cards("JS QD AS BJ")), cards("JS"));
     }
 }

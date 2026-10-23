@@ -257,7 +257,9 @@ fn settle_returns(state: &mut State) -> Event {
     }
     let leader = state.pending_leader;
     begin_play(state, leader);
-    Event::Returns { links: state.tribute.clone() }
+    // Events go to everyone: the returned cards stay private (face down).
+    let links = state.tribute.iter().map(|l| TributeLink { returned: None, ..l.clone() }).collect();
+    Event::Returns { links }
 }
 
 fn deal_finished(state: &State) -> bool {
@@ -376,7 +378,7 @@ impl Game for GuanDan {
                 tribute_candidates(&rules, &hand)
             }
             (Phase::Return, Some(s)) if state.tribute.iter().any(|l| l.receiver == Some(s) && l.returned.is_none()) => {
-                return_candidates(&hand)
+                return_candidates(&rules, &hand)
             }
             _ => Vec::new(),
         };
@@ -389,7 +391,8 @@ impl Game for GuanDan {
                 if state.phase == Phase::Tribute && Some(l.giver) != viewer {
                     l.card = None;
                 }
-                if state.phase == Phase::Return && l.receiver != viewer {
+                // 还贡 is face down: only the two players exchanging see the card.
+                if l.receiver != viewer && Some(l.giver) != viewer {
                     l.returned = None;
                 }
                 l
@@ -451,14 +454,15 @@ impl Game for GuanDan {
                 Ok(vec![])
             }
             (Phase::Return, Action::Return { card }) => {
+                let rules = state.rules();
                 let hand = &state.trick.hands[seat as usize];
                 let link = state
                     .tribute
                     .iter_mut()
                     .find(|l| l.receiver == Some(seat) && l.returned.is_none())
                     .ok_or(RuleError::NotYourTurn)?;
-                if !return_candidates(hand).contains(card) {
-                    return Err(illegal("return a card of rank 10 or lower"));
+                if !return_candidates(&rules, hand).contains(card) {
+                    return Err(illegal("return a card of rank 10 or lower (or your smallest card)"));
                 }
                 link.returned = Some(*card);
                 if state.tribute.iter().all(|l| l.returned.is_some()) {
@@ -701,6 +705,33 @@ mod tests {
             let state = run_match(seed, 6);
             assert!(state.deal >= 2 || GuanDan::outcome(&state).is_some());
         }
+    }
+
+    #[test]
+    fn returned_card_is_private() {
+        // Find a seed where seat 3 really pays tribute (no 抗贡).
+        let (mut state, mut rng) = (0..50u64)
+            .find_map(|seed| {
+                let mut rng = rng_from_seed(seed);
+                let mut state = GuanDan::setup(&Options::default(), 4, &mut rng).unwrap();
+                state.trick.finished = vec![0, 1, 2];
+                finish_deal(&mut state);
+                for s in 0..4 {
+                    GuanDan::apply(&mut state, s, &Action::Next, &mut rng).unwrap();
+                }
+                (state.phase == Phase::Tribute).then_some((state, rng))
+            })
+            .expect("some seed has a normal tribute");
+        let card = GuanDan::view(&state, Some(3)).tribute_options[0];
+        GuanDan::apply(&mut state, 3, &Action::Tribute { card }, &mut rng).unwrap();
+        assert_eq!(GuanDan::view(&state, Some(1)).tribute[0].card, Some(card), "tribute is shown");
+        let back = GuanDan::view(&state, Some(0)).tribute_options[0];
+        let events = GuanDan::apply(&mut state, 0, &Action::Return { card: back }, &mut rng).unwrap();
+        let Event::Returns { links } = &events[0] else { panic!() };
+        assert_eq!(links[0].returned, None, "event does not reveal the return");
+        assert_eq!(GuanDan::view(&state, Some(3)).tribute[0].returned, Some(back), "giver sees it");
+        assert_eq!(GuanDan::view(&state, Some(0)).tribute[0].returned, Some(back), "receiver sees it");
+        assert_eq!(GuanDan::view(&state, Some(1)).tribute[0].returned, None, "others don't");
     }
 
     #[test]

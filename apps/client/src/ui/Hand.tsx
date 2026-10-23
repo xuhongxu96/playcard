@@ -14,11 +14,13 @@ export interface HandProps {
   level?: (c: CardCode) => { level: boolean; wild: boolean }
   /** Single-pick mode (tribute / return). */
   single?: boolean
+  /** Cards to briefly highlight (e.g. just received in 进贡 / 还贡). */
+  glow?: CardCode[]
 }
 
 const MIN_STEP = 24
 
-export function Hand({ cards, selected, onChange, disabled, level, single }: HandProps) {
+export function Hand({ cards, selected, onChange, disabled, level, single, glow }: HandProps) {
   const ref = useRef<HTMLDivElement>(null)
   const probe = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(800)
@@ -39,6 +41,7 @@ export function Hand({ cards, selected, onChange, disabled, level, single }: Han
   }, [])
 
   const n = cards.length
+  const fresh = glow?.length ? indicesOf(cards, glow) : null
   const oneRowStep = n > 1 ? (width - cardW) / (n - 1) : 0
   const rows = n > 14 && oneRowStep < MIN_STEP ? 2 : 1
   const perRow = Math.ceil(n / rows)
@@ -98,7 +101,7 @@ export function Hand({ cards, selected, onChange, disabled, level, single }: Han
           <motion.div
             key={`${c}-${i}`}
             data-idx={i}
-            className={`hand-card ${sel ? 'selected' : ''} ${disabled?.has(i) ? 'disabled' : ''}`}
+            className={`hand-card ${sel ? 'selected' : ''} ${disabled?.has(i) ? 'disabled' : ''} ${fresh?.has(i) ? 'fresh' : ''}`}
             style={{ zIndex: i + 1 }}
             initial={false}
             animate={{ x: offset + col * step, y: row * cardW * 0.78 + (sel ? -18 : 0) }}

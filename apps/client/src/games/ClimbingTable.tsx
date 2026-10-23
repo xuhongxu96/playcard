@@ -1,7 +1,7 @@
 // Table for climbing games (争上游 / 掼蛋). Purely presentational: legality,
 // hints, hand ordering and the card counter all come from the Rust engine via
 // `query`. With `replay` set it renders read-only with every hand face up.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import type { Card as CardCode } from '../generated/Card'
 import type { Combo } from '../generated/Combo'
@@ -19,6 +19,7 @@ import { Avatar, Modal } from '../ui/common'
 import { sfx } from '../ui/sfx'
 import { COMBO_NAME, GUANDAN_COMBO_NAME, PLACE_NAME, RANK_NAME } from './labels'
 import { CoachButton, seatName, TableMenu } from './shared'
+import { TributeFlights } from './TributeFlights'
 
 type View = (ZsyView | GuandanView) & { level?: number }
 type T = ReturnType<typeof useT>
@@ -130,6 +131,15 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
   const [choose, setChoose] = useState<Combo[] | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   const [showCounter, setShowCounter] = useState(false)
+  const [glow, setGlow] = useState<CardCode[]>([])
+  const onReceived = useCallback((card: CardCode) => {
+    setGlow((g) => [...g, card])
+    setTimeout(() => setGlow((g) => g.filter((c, i) => i !== g.indexOf(card) || c !== card)), 3000)
+  }, [])
+  const onAntiTribute = useCallback(() => {
+    setBanner(t('抗贡'))
+    setTimeout(() => setBanner(null), 1600)
+  }, [t])
   const lastSeq = useRef(update.seq)
 
   useEffect(() => {
@@ -314,12 +324,16 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
         )}
       </AnimatePresence>
 
+      {gd && !readOnly && (
+        <TributeFlights update={update} me={me} spectator={spectator} onReceived={onReceived} onAntiTribute={onAntiTribute} />
+      )}
+
       {gd && (phase === 'tribute' || phase === 'return') && !readOnly && (
         <div className="chip" style={{ position: 'absolute', top: '30%', left: '50%', transform: 'translateX(-50%)', zIndex: 30, fontSize: 15 }}>
           {tributeMode
             ? phase === 'tribute'
               ? t('请进贡：选一张最大的牌（红桃级牌除外）')
-              : t('请还贡：选一张 10 或以下的牌')
+              : t('请还贡：选一张 10 或以下的牌（都大于 10 时还最小的牌）')
             : phase === 'tribute'
               ? t('等待进贡…')
               : t('等待还贡…')}
@@ -378,6 +392,7 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
                 level={levelOf}
                 single={Boolean(tributeMode)}
                 disabled={tributeDisabled}
+                glow={glow}
               />
             </div>
           </div>

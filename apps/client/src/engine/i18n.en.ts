@@ -217,7 +217,7 @@ export const EN: Record<string, string> = {
   '该游戏需要 {a1}–{a2} 人': 'This game needs {a1}–{a2} players',
   '请求发往 {Base URL}/chat/completions，例如 DeepSeek、OpenCode Go、本地 Ollama':
     'Requests go to {Base URL}/chat/completions — e.g. DeepSeek, OpenCode Go, local Ollama',
-  '请还贡：选一张 10 或以下的牌': 'Return a card: choose one of rank 10 or lower',
+  '请还贡：选一张 10 或以下的牌（都大于 10 时还最小的牌）': 'Return a card: rank 10 or lower (your smallest card if none)',
   '请进贡：选一张最大的牌（红桃级牌除外）': 'Pay tribute: choose your highest card (not the wild heart)',
   起始筹码: 'Starting stack',
   起始级牌: 'Starting level',
@@ -256,6 +256,8 @@ export const EN: Record<string, string> = {
   无法连接到房间: 'Could not connect to the room',
   '正在连接…': 'Connecting…',
   提示: 'Hint',
+  抗贡: 'Anti-tribute',
+  '{from} → {to} {kind}': '{from} → {to} · {kind}',
   要不起: 'Can’t beat',
   南北队: 'North–South',
   东西队: 'East–West',

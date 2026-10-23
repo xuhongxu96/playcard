@@ -10,7 +10,7 @@ let botDelay = 650
 const queue: Array<() => void> = []
 let busy = false
 
-type Job = { job: number; seat: number; kind: { type: string } }
+type Job = { job: number; seat: number; kind: { type: string }; pauseMs?: number; pause_ms?: number }
 type Out = { type: 'send'; client: number; msg: unknown } | { type: 'bot'; job: Job }
 
 function handle(json: string) {
@@ -32,7 +32,7 @@ function schedule(job: Job) {
       handle(room.bot_done(job.job, job.seat, action))
     })
     pump()
-  }, botDelay)
+  }, botDelay + (job.pause_ms ?? 0))
 }
 
 function pump() {

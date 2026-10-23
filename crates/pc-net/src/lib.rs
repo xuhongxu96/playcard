@@ -322,6 +322,7 @@ async fn run_bot(job: BotJob, tx: mpsc::UnboundedSender<Cmd>, delay: Duration, p
             local(job.clone(), level).await
         }
     };
+    let delay = delay + Duration::from_millis(job.pause_ms as u64);
     let elapsed = started.elapsed();
     if elapsed < delay {
         tokio::time::sleep(delay - elapsed).await;
