@@ -87,6 +87,8 @@ pub enum HostError {
 enum Cmd {
     Register(ClientId, mpsc::UnboundedSender<ServerMsg>),
     Input(Input),
+    /// Stop the room: drop every connection and ignore pending bot results.
+    Shutdown,
 }
 
 /// A client connection that lives in the same process as the host.
@@ -152,6 +154,9 @@ impl HostHandle {
     }
 
     fn shutdown_now(&mut self) {
+        // Stop the room itself too, not just the listener: otherwise bots
+        // would keep playing (and messaging the local player) after leaving.
+        let _ = self.tx.send(Cmd::Shutdown);
         if let Some(tx) = self.shutdown.take() {
             let _ = tx.send(());
         }
@@ -285,6 +290,7 @@ async fn drive(
                 continue;
             }
             Cmd::Input(i) => i,
+            Cmd::Shutdown => return,
         };
         if let Input::Disconnected(id) = &input {
             conns.remove(id);
@@ -355,7 +361,30 @@ mod tests {
     use super::*;
     use pc_protocol::PROTOCOL_VERSION;
     use serde_json::json;
+    use serde_json::Value;
     use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_the_host_stops_the_room_and_its_bots() {
+        let mut cfg = HostConfig::new("stop");
+        cfg.advertise = false;
+        cfg.bot_delay = Duration::from_millis(5);
+        let host = start_host(cfg).await.unwrap();
+        let mut local = host.local_client();
+        local.send(ClientMsg::Hello { name: "h".into(), token: Some(host.token.clone()), version: PROTOCOL_VERSION });
+        local.send(ClientMsg::Configure { game: "texas-holdem".into(), options: Value::Null, players: 6 });
+        local.send(ClientMsg::SetSeat { seat: 0, kind: SeatKind::Bot { level: Level::Easy } });
+        local.send(ClientMsg::Start);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        host.stop();
+        // The room drops its connections: the local channel closes instead of
+        // receiving bot moves forever.
+        let closed = tokio::time::timeout(Duration::from_secs(5), async {
+            while local.rx.recv().await.is_some() {}
+        })
+        .await;
+        assert!(closed.is_ok(), "room kept running after stop");
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn serves_embedded_web_client_with_spa_fallback() {

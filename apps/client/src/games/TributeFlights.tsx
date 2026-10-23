@@ -42,6 +42,13 @@ export function TributeFlights({ update, me, spectator, onReceived, onAntiTribut
   const lastSeq = useRef(update.seq)
   const queueEnd = useRef(0)
   const nextId = useRef(1)
+  // Pending sounds / highlights: cancelled when the table goes away so
+  // nothing plays after leaving or ending the match.
+  const timers = useRef<number[]>([])
+  const later = (fn: () => void, ms: number) => {
+    timers.current.push(window.setTimeout(fn, ms))
+  }
+  useEffect(() => () => timers.current.forEach((t) => clearTimeout(t)), [])
   const n = 4
 
   const pos = (seat: number) => {
@@ -75,14 +82,14 @@ export function TributeFlights({ update, me, spectator, onReceived, onAntiTribut
         batch.push({ id: nextId.current++, kind, card, from, to, delay })
         start += GAP_MS
         // Land in my hand: highlight it once it arrives.
-        if (to === me && !spectator && card) setTimeout(() => onReceived(card), delay + FLIGHT_MS * 0.85)
-        setTimeout(() => sfx.play(), delay + FLIGHT_MS * 0.8)
+        if (to === me && !spectator && card) later(() => onReceived(card), delay + FLIGHT_MS * 0.85)
+        later(() => sfx.play(), delay + FLIGHT_MS * 0.8)
       }
       queueEnd.current = start + FLIGHT_MS
       if (!batch.length) continue
       setFlights((f) => [...f, ...batch])
       const ids = new Set(batch.map((b) => b.id))
-      setTimeout(() => setFlights((f) => f.filter((x) => !ids.has(x.id))), queueEnd.current - now + 400)
+      later(() => setFlights((f) => f.filter((x) => !ids.has(x.id))), queueEnd.current - now + 400)
     }
   }, [update.seq, update.events, update.view, me, spectator, onReceived, onAntiTribute])
 

@@ -640,8 +640,17 @@ impl Game for Holdem {
         }
         let legal = state.legal(seat).ok_or(RuleError::NotYourTurn)?;
         let p = &state.players[seat as usize];
+        // "All-in" means: put every chip in. When raising is not allowed
+        // (short stack, reopened action closed, nobody left to face it) that is
+        // a call — or a check when there is nothing to call.
         let action = match *action {
-            Action::AllIn if p.bet + p.stack <= state.current_bet => Action::Call,
+            Action::AllIn if legal.min_raise_to.is_none() || p.bet + p.stack <= state.current_bet => {
+                if legal.to_call == 0 {
+                    Action::Check
+                } else {
+                    Action::Call
+                }
+            }
             Action::AllIn => Action::Raise { to: p.bet + p.stack },
             ref a => a.clone(),
         };
@@ -895,5 +904,65 @@ mod tests {
         let v = Holdem::view(&state, Some(1));
         assert_eq!(v.players[1].hole.len(), 2);
         assert!(v.players.iter().enumerate().all(|(s, p)| s == 1 || p.hole.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use pc_core::rng_from_seed;
+    use rand::Rng as _;
+
+    /// Pick a uniformly random legal action (including odd raise sizes).
+    pub(crate) fn random_action(view: &View, rng: &mut Rng) -> Action {
+        if view.phase != Phase::Betting {
+            return Action::Next;
+        }
+        let Some(l) = &view.legal else { return Action::Next };
+        let mut options = vec![Action::Fold, Action::AllIn];
+        options.push(if l.can_check { Action::Check } else { Action::Call });
+        if let Some(min) = l.min_raise_to {
+            options.push(Action::Raise { to: min });
+            options.push(Action::Raise { to: l.max_raise_to });
+            if l.max_raise_to > min {
+                options.push(Action::Raise { to: rng.gen_range(min..=l.max_raise_to) });
+            }
+        }
+        options[rng.gen_range(0..options.len())].clone()
+    }
+
+    #[test]
+    fn random_play_never_panics_and_conserves_chips() {
+        for seed in 0..400u64 {
+            let mut rng = rng_from_seed(seed);
+            let players = 2 + (seed as usize % 8);
+            let opts = Options {
+                mode: if seed % 2 == 0 { Mode::Cash } else { Mode::Tournament },
+                starting_stack: [100, 333, 2000][seed as usize % 3],
+                small_blind: 5 + (seed as i64 % 3) * 5,
+                big_blind: 20 + (seed as i64 % 3) * 10,
+                ante: [0, 0, 3][seed as usize % 3],
+                max_hands: 40,
+                blind_up_every: 3,
+            };
+            let total = opts.starting_stack * players as Chips;
+            let mut state = Holdem::setup(&opts, players, &mut rng).unwrap();
+            let mut steps = 0;
+            while Holdem::outcome(&state).is_none() {
+                for seat in Holdem::to_act(&state) {
+                    let view = Holdem::view(&state, Some(seat));
+                    let action = random_action(&view, &mut rng);
+                    Holdem::apply(&mut state, seat, &action, &mut rng)
+                        .unwrap_or_else(|e| panic!("seed {seed}: legal action {action:?} rejected: {e}"));
+                }
+                let chips: Chips = state.players.iter().map(|p| p.stack + p.committed).sum();
+                if state.phase == Phase::Betting {
+                    assert_eq!(chips, total, "seed {seed}: chips conserved");
+                }
+                assert!(state.players.iter().all(|p| p.stack >= 0), "seed {seed}: negative stack");
+                steps += 1;
+                assert!(steps < 20_000, "seed {seed}: no progress");
+            }
+        }
     }
 }
