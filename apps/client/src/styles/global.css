@@ -290,6 +290,7 @@ h3 {
   pointer-events: none;
 }
 .topbar {
+  flex-wrap: wrap;
   position: absolute;
   top: calc(8px + var(--safe-t));
   left: 10px;
@@ -445,7 +446,7 @@ h3 {
   border-left: 4px solid var(--danger);
 }
 .overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 60;
   display: grid;
@@ -486,5 +487,12 @@ h3 {
 @media (max-width: 560px) {
   .seat .mini-cards {
     display: none;
+  }
+  .topbar {
+    gap: 6px;
+  }
+  .topbar .chip {
+    padding: 5px 9px;
+    font-size: 12px;
   }
 }

@@ -1,5 +1,6 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import type { ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useSession } from '../engine/store'
 
 export function Seg<T extends string | number>({
@@ -100,8 +101,9 @@ export function Toasts() {
   )
 }
 
+/** Rendered into <body> so it is never clipped by a positioned ancestor (e.g. the top bar). */
 export function Modal({ children, onClose }: { children: ReactNode; onClose?: () => void }) {
-  return (
+  return createPortal(
     <motion.div className="overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} onClick={onClose}>
       <motion.div
         className="modal panel"
@@ -112,7 +114,8 @@ export function Modal({ children, onClose }: { children: ReactNode; onClose?: ()
       >
         {children}
       </motion.div>
-    </motion.div>
+    </motion.div>,
+    document.body,
   )
 }
 
