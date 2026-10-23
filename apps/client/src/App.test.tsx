@@ -388,8 +388,8 @@ describe('recent matches & guests', () => {
         started: false,
         host: 1,
         clients: [
-          { id: 1, name: '房主', connected: true },
-          { id: 9, name: '我', connected: false },
+          { id: 1, name: '房主', connected: true, avatar: '' },
+          { id: 9, name: '我', connected: false, avatar: '' },
         ],
       },
     })

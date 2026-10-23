@@ -4,6 +4,7 @@
 pub mod rules;
 
 use pc_climbing::{
+    PassRecord,    Teams,
     search_move, Knowledge, QueryCtx,climbing_query, heuristic_choose, Combo, ComboRules, Situation, TableAct, TrickEvent, TrickPlay};
 use pc_core::card::build_deck;
 use pc_core::{illegal, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat, Suit};
@@ -81,6 +82,8 @@ pub struct View {
     pub table: Vec<Option<TableAct>>,
     pub finished: Vec<Seat>,
     pub played: Vec<Card>,
+    /// Public record of passes this deal (what each pass declined).
+    pub pass_log: Vec<PassRecord>,
     pub last_result: Option<RoundResult>,
 }
 
@@ -203,6 +206,7 @@ impl Game for ZhengShangYou {
             table: t.table.clone(),
             finished: t.finished.clone(),
             played: t.played.clone(),
+            pass_log: t.pass_log.clone(),
             last_result: state.last_result.clone(),
         }
     }
@@ -327,6 +331,7 @@ fn public_trick(view: &View, partner_takes_lead: bool) -> TrickPlay {
         finished: view.finished.clone(),
         table: view.table.clone(),
         played: view.played.clone(),
+        pass_log: view.pass_log.clone(),
         partner_takes_lead,
     }
 }
@@ -347,7 +352,7 @@ impl Bot<ZhengShangYou> for HeuristicBot {
             last: view.last.as_ref().map(|(s, c)| (*s, c)),
             hand_counts: &view.hand_counts,
             finished: &view.finished,
-            teams: false,
+            teams: Teams::None,
             close: 3,
             follow_threshold: None,
         };
@@ -360,8 +365,10 @@ impl Bot<ZhengShangYou> for HeuristicBot {
                 played: &view.played,
                 hand_counts: &view.hand_counts,
                 known: vec![],
+                passes: &view.pass_log,
+                teams: Teams::None,
             };
-            search_move(&rules, &public_trick(view, false), false, &knowledge, self.level, &heuristic, false, false, rng)
+            search_move(&rules, &public_trick(view, false), Teams::None, &knowledge, self.level, &heuristic, false, false, rng)
         });
         let choice = match searched.flatten() {
             Some(m) => m,

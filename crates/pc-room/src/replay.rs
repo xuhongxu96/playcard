@@ -104,7 +104,7 @@ mod tests {
         let mut inbox = Vec::new();
         let mut queue = vec![
             Input::Connected(1),
-            Input::Message(1, ClientMsg::Hello { name: "h".into(), token: Some("h".into()), version: PROTOCOL_VERSION }),
+            Input::Message(1, ClientMsg::Hello { name: "h".into(), token: Some("h".into()), version: PROTOCOL_VERSION, avatar: String::new() }),
             Input::Message(1, ClientMsg::Configure { game: "zhengshangyou".into(), options: json!({"rounds": 2}), players: 3 }),
             Input::Message(1, ClientMsg::SetSeat { seat: 0, kind: SeatKind::Bot { level: Level::Normal } }),
             Input::Message(1, ClientMsg::Start),

@@ -9,6 +9,7 @@ import type { GameUpdate } from '../generated/GameUpdate'
 import type { GuandanView } from '../generated/GuandanView'
 import type { RoomInfo } from '../generated/RoomInfo'
 import type { ZsyView } from '../generated/ZsyView'
+import type { DdzView } from '../generated/DdzView'
 import type { TableAct } from '../generated/TableAct'
 import { useSession } from '../engine/store'
 import { useT } from '../engine/i18n'
@@ -18,10 +19,10 @@ import { Hand, indicesOf } from '../ui/Hand'
 import { Avatar, Modal } from '../ui/common'
 import { sfx } from '../ui/sfx'
 import { COMBO_NAME, GUANDAN_COMBO_NAME, PLACE_NAME, RANK_NAME } from './labels'
-import { CoachButton, seatName, TableMenu } from './shared'
+import { CoachButton, CoachHint, EmoteBubbles, EmoteButton, seatAvatar, seatName, TableMenu } from './shared'
 import { TributeFlights } from './TributeFlights'
 
-type View = (ZsyView | GuandanView) & { level?: number }
+type View = (ZsyView | GuandanView | DdzView) & { level?: number }
 type T = ReturnType<typeof useT>
 
 const RANK_CHAR: Record<number, string> = { 10: 'T', 11: 'J', 12: 'Q', 13: 'K', 14: 'A' }
@@ -113,6 +114,7 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
   const game = update.game
   const v = update.view as unknown as View
   const gd = game === 'guandan' ? (v as GuandanView) : null
+  const dz = game === 'doudizhu' ? (v as unknown as DdzView) : null
   const n = v.handCounts.length
   const me = v.me ?? 0
   const spectator = v.me === null
@@ -128,9 +130,14 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
   )
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [hintIdx, setHintIdx] = useState(0)
+  // The combo a hint / suggestion selected: playing it needs no "which way?" question.
+  const [hinted, setHinted] = useState<Combo | null>(null)
   const [choose, setChoose] = useState<Combo[] | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
   const [showCounter, setShowCounter] = useState(false)
+  const [shake, setShake] = useState(false)
+  // Increments on every new deal: the hand animates in.
+  const [dealt, setDealt] = useState(0)
   const [glow, setGlow] = useState<CardCode[]>([])
   const onReceived = useCallback((card: CardCode) => {
     setGlow((g) => [...g, card])
@@ -154,9 +161,20 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
     lastSeq.current = update.seq
     for (const e of update.events as Array<Record<string, unknown>>) {
       const ev = (e.type === 'trick' ? e.event : e) as { type: string; combo?: Combo }
-      if (ev.type === 'played' && ev.combo) {
+      if (ev.type === 'deal') {
+        setDealt((d) => d + 1)
+        sfx.deal()
+      }
+      if (ev.type === 'landlord') {
+        const seat = (e as { seat: number }).seat
+        setBanner(t('{name} 成为地主', { name: seatName(room, seat) }))
+        setTimeout(() => setBanner(null), 1300)
+        sfx.bomb()
+      } else if (ev.type === 'played' && ev.combo) {
         if (isBombKind(ev.combo)) {
           sfx.bomb()
+          setShake(true)
+          setTimeout(() => setShake(false), 500)
           setBanner(comboName(t, game, ev.combo))
           setTimeout(() => setBanner(null), 1100)
         } else sfx.play()
@@ -176,8 +194,10 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
     act({ type: 'play', combo: c })
     setChoose(null)
   }
+  const sameCards = (a: CardCode[], b: CardCode[]) => a.length === b.length && [...a].sort().join() === [...b].sort().join()
   const onPlay = () => {
-    if (matches.length === 1) play(matches[0])
+    if (hinted && sameCards(hinted.cards, selCards)) play(hinted)
+    else if (matches.length === 1) play(matches[0])
     else if (matches.length > 1) setChoose(matches)
   }
   const onHint = () => {
@@ -188,6 +208,7 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
     const c = hints[hintIdx % hints.length]
     setHintIdx((i) => i + 1)
     setSelected(indicesOf(hand, c.cards))
+    setHinted(c)
   }
 
   // 掼蛋 level / wild marks.
@@ -209,16 +230,17 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
   }, [tributeMode, gd, hand])
 
   const finishedPlace = (s: number) => v.finished.indexOf(s)
-  const teamColor = (s: number) => (gd ? (s % 2 === 0 ? 'var(--team-a)' : 'var(--team-b)') : undefined)
-  const roundResult = gd ? gd.lastResult : (v as ZsyView).lastResult
+  const teamColor = (s: number) =>
+    gd ? (s % 2 === 0 ? 'var(--team-a)' : 'var(--team-b)') : dz?.landlord === s ? 'var(--gold)' : undefined
+  const roundResult = gd ? gd.lastResult : dz ? dz.lastResult : (v as ZsyView).lastResult
   const roundOver = phase === 'dealOver' || phase === 'roundOver'
 
   return (
-    <div className="table-screen">
+    <div className={`table-screen ${shake ? 'shake' : ''}`}>
       <div className="topbar" style={readOnly ? { top: 'calc(64px + var(--safe-t))' } : undefined}>
         {!readOnly && <TableMenu />}
         <span className="chip" style={{ fontWeight: 700 }}>
-          {t(game === 'guandan' ? '掼蛋' : '争上游')}
+          {t(game === 'guandan' ? '掼蛋' : game === 'doudizhu' ? '斗地主' : '争上游')}
         </span>
         {gd ? (
           <>
@@ -233,12 +255,18 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
         ) : (
           <span className="chip">{t('第 {r}/{n} 局', { r: (v as ZsyView).round, n: (v as ZsyView).opts.rounds })}</span>
         )}
+        {dz && dz.bid > 0 && (
+          <span className="chip">
+            {t('叫分 {b}', { b: dz.bid })} · <b style={{ color: 'var(--gold)' }}>×{dz.multiplier}</b>
+          </span>
+        )}
         <div className="grow" />
         {!readOnly && (
           <button className={`btn small ${showCounter ? 'primary' : ''}`} onClick={() => setShowCounter((x) => !x)}>
             {t('记牌器')}
           </button>
         )}
+        {!readOnly && <EmoteButton />}
         {!readOnly && <CoachButton game={game} view={v} seat={me} disabled={spectator} />}
       </div>
       {showCounter && !readOnly && <Counter game={game} view={v} onClose={() => setShowCounter(false)} />}
@@ -256,14 +284,15 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
           return (
             <div key={s} className="seat" style={{ left: `${pos.x}%`, top: `${pos.y}%` }}>
               <div style={{ position: 'relative' }}>
-                <Avatar name={seatName(room, s)} seat={s} turn={turn} ring={teamColor(s)} />
+                <Avatar name={seatName(room, s)} emoji={seatAvatar(room, s)} seat={s} turn={turn} ring={teamColor(s)} />
                 {place >= 0 ? (
                   <span className="place">{t(PLACE_NAME[place])}</span>
                 ) : (
-                  <span className={`badge ${count <= (gd ? 6 : 3) ? 'warn' : ''}`}>{count}</span>
+                  <span className={`badge ${count <= (gd ? 6 : dz ? 2 : 3) ? 'warn' : ''}`}>{count}</span>
                 )}
               </div>
               <span className="seat-name">{seatName(room, s)}</span>
+              {dz && dz.landlord !== null && <span className={`tag ${dz.landlord === s ? 'tribute' : ''}`}>{t(dz.landlord === s ? '地主' : '农民')}</span>}
               {revealed ? (
                 <div className="mini-cards revealed" style={{ ['--mini-w' as string]: '24px', maxWidth: '34vw', flexWrap: 'wrap' }}>
                   {(query<CardCode[]>(game, { ...v, hand: revealed }, { type: 'arrange' }) ?? revealed).map((c, i) => (
@@ -279,6 +308,31 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
                   </div>
                 )
               )}
+            </div>
+          )
+        })}
+
+      {dz && (
+        <div className="act-bubble" style={{ left: '50%', top: 'calc(56px + var(--safe-t) + 40px)' }}>
+          <div className="mini-cards" style={{ ['--mini-w' as string]: '34px' }}>
+            {dz.kitty.length ? dz.kitty.map((c) => <Card key={c} code={c} width={34} />) : [0, 1, 2].map((i) => <CardBack key={i} width={34} />)}
+          </div>
+        </div>
+      )}
+      {dz &&
+        phase === 'bidding' &&
+        dz.bids.map((b, s) => {
+          if (b === null) return null
+          const rel = (s - me + n) % n
+          const mine = rel === 0 && !spectator
+          const pos = mine ? { x: 50, y: 58 } : seatPos(rel, n)
+          const cx = mine ? pos.x : 50 + (pos.x - 50) * 0.55
+          const cy = mine ? pos.y : 45 + (pos.y - 45) * 0.5
+          return (
+            <div key={`bid-${s}`} className="act-bubble" style={{ left: `${cx}%`, top: `${cy}%` }}>
+              <div className="pass-tag" style={b ? { background: 'var(--accent)', color: 'var(--accent-ink)' } : undefined}>
+                {b ? t('{n} 分', { n: b }) : t('不叫')}
+              </div>
             </div>
           )
         })}
@@ -340,13 +394,47 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
         </div>
       )}
 
+      {!readOnly && <EmoteBubbles pos={(s) => (s === me && !spectator ? { x: 50, y: 74 } : seatPos((s - me + n) % n, n))} />}
+
       {/* My area */}
       {!spectator && (
         <div className="bottom">
           {replay?.overlay}
           {!readOnly && (
+            <CoachHint
+              game={game}
+              view={v}
+              seat={me}
+              active={myTurn}
+              onAdopt={(a) => {
+                const x = a as { type: string; combo?: Combo; card?: CardCode }
+                if (x.type === 'play' && x.combo) {
+                  setSelected(indicesOf(hand, x.combo.cards))
+                  setHinted(x.combo)
+                }
+                else if ((x.type === 'tribute' || x.type === 'return') && x.card) setSelected(indicesOf(hand, [x.card]))
+                else act(a)
+              }}
+            />
+          )}
+          {!readOnly && (
             <div className="action-bar">
-              {tributeMode ? (
+              {dz && phase === 'bidding' && myTurn ? (
+                <>
+                  <button className="btn" onClick={() => act({ type: 'bid', points: 0 })}>
+                    {t('不叫')}
+                  </button>
+                  {[1, 2, 3]
+                    .filter((p) => p > dz.bid)
+                    .map((p) => (
+                      <button key={p} className="btn primary" onClick={() => act({ type: 'bid', points: p })}>
+                        {t('{n} 分', { n: p })}
+                      </button>
+                    ))}
+                </>
+              ) : dz && phase === 'bidding' ? (
+                <span className="chip muted">{t('等待 {name} 叫分…', { name: seatName(room, dz.bidTurn) })}</span>
+              ) : tributeMode ? (
                 <button
                   className="btn primary"
                   disabled={selected.size !== 1}
@@ -382,7 +470,8 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
           )}
           <div className="row" style={{ alignItems: 'flex-end', gap: 8 }}>
             <div className="col" style={{ alignItems: 'center', gap: 2, flex: 'none' }}>
-              <Avatar name={seatName(room, me)} seat={me} turn={(myTurn || (readOnly && update.toAct.includes(me))) && phase === 'playing'} ring={teamColor(me)} />
+              <Avatar name={seatName(room, me)} emoji={seatAvatar(room, me)} seat={me} turn={(myTurn || (readOnly && update.toAct.includes(me))) && phase === 'playing'} ring={teamColor(me)} />
+              {dz && dz.landlord !== null && <span className={`tag ${dz.landlord === me ? 'tribute' : ''}`}>{t(dz.landlord === me ? '地主' : '农民')}</span>}
             </div>
             <div className="grow">
               <Hand
@@ -393,6 +482,7 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
                 single={Boolean(tributeMode)}
                 disabled={tributeDisabled}
                 glow={glow}
+                dealt={readOnly ? 0 : dealt}
               />
             </div>
           </div>
@@ -440,8 +530,13 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
 
 export function MatchOverActions({ isHost, send }: { isHost: boolean; send: (m: never) => void }) {
   const t = useT()
+  const leave = useSession((s) => s.leave)
+  const mode = useSession((s) => s.mode)
   return (
     <div className="row wrap" style={{ justifyContent: 'flex-end', marginTop: 18 }}>
+      <button className="btn ghost" onClick={leave}>
+        {t(mode === 'remote' ? '离开房间' : '退出到首页')}
+      </button>
       <button className="btn" onClick={() => window.dispatchEvent(new CustomEvent('playcard:replay'))}>
         {t('回放与复盘')}
       </button>
@@ -461,6 +556,34 @@ export function MatchOverActions({ isHost, send }: { isHost: boolean; send: (m: 
 
 function RoundSummary({ game, room, v }: { game: string; room: RoomInfo; v: View }) {
   const t = useT()
+  if (game === 'doudizhu') {
+    const r = (v as unknown as DdzView).lastResult!
+    return (
+      <div className="col">
+        <h2>{t(r.landlordWon ? '地主获胜' : '农民获胜')}</h2>
+        <div className="muted">
+          {t('叫分 {b} · 炸弹 {n} · 倍数 ×{m}', { b: r.bid, n: r.bombs, m: r.multiplier })}
+          {r.spring && <span className="tag tribute" style={{ marginLeft: 8 }}>{t(r.landlordWon ? '春天' : '反春')}</span>}
+        </div>
+        <div className="col" style={{ gap: 8, marginTop: 8 }}>
+          {r.deltas.map((d, s) => (
+            <div key={s} className="row" style={{ gap: 10 }}>
+              <span className="tag" style={{ minWidth: 44, textAlign: 'center' }}>
+                {t(s === r.landlord ? '地主' : '农民')}
+              </span>
+              <b style={{ minWidth: 80 }}>{seatName(room, s)}</b>
+              <span style={{ color: d >= 0 ? 'var(--ok)' : 'var(--danger)', minWidth: 36 }}>{d > 0 ? `+${d}` : d}</span>
+              <div className="mini-cards" style={{ ['--mini-w' as string]: '26px' }}>
+                {r.leftovers[s].slice(0, 14).map((c, k) => (
+                  <Card key={k} code={c} width={26} />
+                ))}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )
+  }
   if (game === 'guandan') {
     const r = (v as GuandanView).lastResult!
     return (

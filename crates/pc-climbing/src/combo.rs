@@ -1,7 +1,7 @@
 //! Combinations ("牌型") shared by climbing games, and the [`ComboRules`] trait
 //! each game implements to define which combos exist and how they compare.
 
-use pc_core::Card;
+use pc_core::{Card, Seat};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -24,6 +24,9 @@ pub enum ComboKind {
     PlaneWithSingles,
     /// 飞机带对
     PlaneWithPairs,
+    /// 斗地主 四带二 (four of a kind with two singles / two pairs); not a bomb.
+    FourWithTwoSingles,
+    FourWithTwoPairs,
     Bomb,
     StraightFlush,
     JokerBomb,
@@ -57,6 +60,33 @@ impl Combo {
 
     pub fn is_bomb(&self) -> bool {
         matches!(self.kind, ComboKind::Bomb | ComboKind::StraightFlush | ComboKind::JokerBomb)
+    }
+}
+
+/// Who plays with whom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Teams {
+    /// Every player for themselves (争上游).
+    None,
+    /// Seat `s` and `s + n/2` are partners (掼蛋).
+    Opposite,
+    /// One player (the 地主) against all others (斗地主).
+    Landlord(Seat),
+}
+
+impl Teams {
+    pub fn allied(self, a: Seat, b: Seat, n: usize) -> bool {
+        match self {
+            Teams::None => a == b,
+            Teams::Opposite => a == b || (a + n as Seat / 2) % n as Seat == b,
+            Teams::Landlord(l) => (a == l) == (b == l),
+        }
+    }
+
+    /// The single teammate of `s`, if the game has exactly one.
+    pub fn partner(self, s: Seat, n: usize) -> Option<Seat> {
+        let mates: Vec<Seat> = (0..n as Seat).filter(|&o| o != s && self.allied(s, o, n)).collect();
+        (mates.len() == 1).then(|| mates[0])
     }
 }
 

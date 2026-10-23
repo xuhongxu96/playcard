@@ -96,6 +96,32 @@ pub fn evaluate(cards: &[Card]) -> u32 {
     pack(HIGH_CARD, &top_ranks(ranks, 5))
 }
 
+/// The five cards (of 5–7) that make the best hand.
+pub fn best_five(cards: &[Card]) -> Vec<Card> {
+    let n = cards.len();
+    if n <= 5 {
+        return cards.to_vec();
+    }
+    let mut best: Option<(u32, Vec<Card>)> = None;
+    // Choose which cards to leave out (at most two for seven cards).
+    for skip_a in 0..n {
+        for skip_b in skip_a..n {
+            if (n == 6 && skip_b != skip_a) || (n == 7 && skip_b == skip_a) {
+                continue;
+            }
+            let five: Vec<Card> = (0..n).filter(|&i| i != skip_a && i != skip_b).map(|i| cards[i]).collect();
+            if five.len() != 5 {
+                continue;
+            }
+            let v = evaluate(&five);
+            if best.as_ref().is_none_or(|(b, _)| v > *b) {
+                best = Some((v, five));
+            }
+        }
+    }
+    best.map(|(_, f)| f).unwrap_or_default()
+}
+
 pub fn category(value: u32) -> u32 {
     value >> 20
 }
@@ -137,6 +163,19 @@ mod tests {
         assert_eq!(cat("9S 9H 2D 2C 5S"), TWO_PAIR);
         assert_eq!(cat("9S 9H 2D 3C 5S"), PAIR);
         assert_eq!(cat("9S KH 2D 3C 5S"), HIGH_CARD);
+    }
+
+    #[test]
+    fn best_five_picks_the_hand() {
+        let seven = cards("AS KS QS JS TS 2D 3C");
+        let mut best = best_five(&seven);
+        best.sort();
+        let mut want = cards("AS KS QS JS TS");
+        want.sort();
+        assert_eq!(best, want);
+        assert_eq!(evaluate(&best_five(&cards("9S 9H 2D 2C 5S 7D"))), evaluate(&cards("9S 9H 2D 2C 7D")));
+        assert_eq!(best_five(&cards("2S 3S 4S")).len(), 3);
+        assert_eq!(evaluate(&best_five(&cards("9S 9H 9D 2C 2S 3S 3D"))), evaluate(&cards("9S 9H 9D 3S 3D")));
     }
 
     #[test]

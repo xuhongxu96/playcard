@@ -17,7 +17,7 @@ describe('room worker', () => {
   it('queues messages sent before WASM is ready, then runs a game with bots', async () => {
     const init = send({ type: 'init', name: 't', token: 'host', botDelay: 0 })
     // Sent immediately — must not be lost while loading.
-    const hello = send({ type: 'msg', msg: { type: 'hello', name: 'me', token: 'host', version: 1 } })
+    const hello = send({ type: 'msg', msg: { type: 'hello', name: 'me', token: 'host', version: 1, avatar: '' } })
     await init
     await hello
     expect(types()).toContain('ready')

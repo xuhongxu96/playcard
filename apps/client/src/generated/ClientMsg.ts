@@ -2,4 +2,8 @@
 import type { JsonValue } from "./serde_json/JsonValue";
 import type { SeatKind } from "./SeatKind";
 
-export type ClientMsg = { "type": "hello", name: string, token: string | null, version: number, } | { "type": "takeSeat", seat: number, } | { "type": "leaveSeat" } | { "type": "configure", game: string, options: JsonValue, players: number, } | { "type": "setSeat", seat: number, kind: SeatKind, } | { "type": "start" } | { "type": "stop" } | { "type": "action", action: JsonValue, } | { "type": "query", id: number, query: JsonValue, } | { "type": "chat", text: string, } | { "type": "ping", t: number, };
+export type ClientMsg = { "type": "hello", name: string, token: string | null, version: number, 
+/**
+ * Avatar (an emoji) shown to other players.
+ */
+avatar: string, } | { "type": "takeSeat", seat: number, } | { "type": "leaveSeat" } | { "type": "configure", game: string, options: JsonValue, players: number, } | { "type": "setSeat", seat: number, kind: SeatKind, } | { "type": "start" } | { "type": "stop" } | { "type": "action", action: JsonValue, } | { "type": "query", id: number, query: JsonValue, } | { "type": "chat", text: string, } | { "type": "ping", t: number, };

@@ -7,8 +7,8 @@ pub mod trick;
 #[cfg(test)]
 mod testrules;
 
-pub use combo::{Combo, ComboKind, ComboRules, RankCounts};
+pub use combo::{Combo, ComboKind, ComboRules, RankCounts, Teams};
 pub use plan::{heuristic_choose, Planner, Situation};
-pub use trick::{TableAct, TrickEvent, TrickPlay};
+pub use trick::{PassRecord, TableAct, TrickEvent, TrickPlay};
 pub use query::{climbing_query, sort_for_hints, QueryCtx};
-pub use search::{determinize, search_move, Knowledge, Move};
+pub use search::{determinize, determinize_with, search_move, Knowledge, Move};

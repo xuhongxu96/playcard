@@ -5,13 +5,18 @@ import type { GuandanDealResult } from "./GuandanDealResult";
 import type { GuandanOptions } from "./GuandanOptions";
 import type { GuandanPhase } from "./GuandanPhase";
 import type { GuandanTribute } from "./GuandanTribute";
+import type { PassRecord } from "./PassRecord";
 import type { TableAct } from "./TableAct";
 
 export type GuandanView = { me: number | null, opts: GuandanOptions, levels: [number, number], aFails: [number, number], banker: number, level: number, deal: number, phase: GuandanPhase, hand: Array<Card>, handCounts: Array<number>, turn: number, last: [number, Combo] | null, 
 /**
  * Consecutive passes since `last` was played.
  */
-passes: number, table: Array<TableAct | null>, finished: Array<number>, played: Array<Card>, tribute: Array<GuandanTribute>, lastResult: GuandanDealResult | null, 
+passes: number, table: Array<TableAct | null>, finished: Array<number>, played: Array<Card>, 
+/**
+ * Public record of passes this deal (what each pass declined).
+ */
+passLog: Array<PassRecord>, tribute: Array<GuandanTribute>, lastResult: GuandanDealResult | null, 
 /**
  * Cards this player may give / return in the tribute phases.
  */

@@ -6,4 +6,8 @@ export type HandResult = { handNo: number, pots: Array<PotResult>, net: Array<nu
 /**
  * Hole cards shown at showdown, with hand names.
  */
-shown: Array<[Array<Card>, string] | null>, };
+shown: Array<[Array<Card>, string] | null>, 
+/**
+ * The five cards each shown hand plays (hole + board).
+ */
+best: Array<Array<Card> | null>, };

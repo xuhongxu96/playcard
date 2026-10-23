@@ -11,6 +11,10 @@ export type CardBack = 'ruby' | 'navy' | 'jade'
 export interface Settings {
   lang: 'zh' | 'en'
   name: string
+  /** Emoji avatar shown to other players ('' = initial of the name). */
+  avatar: string
+  /** Practice mode: show the AI's suggestion on your turn. */
+  coach: boolean
   theme: Theme
   fourColor: boolean
   cardBack: CardBack
@@ -24,6 +28,8 @@ const KEY = 'playcard.settings.v1'
 const defaults: Settings = {
   lang: typeof navigator !== 'undefined' && !navigator.language.startsWith('zh') ? 'en' : 'zh',
   name: '',
+  avatar: '',
+  coach: false,
   theme: 'felt',
   fourColor: false,
   cardBack: 'ruby',

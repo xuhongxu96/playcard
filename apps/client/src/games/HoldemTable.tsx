@@ -13,9 +13,13 @@ import { Card, CardBack } from '../ui/Card'
 import { Avatar, Modal } from '../ui/common'
 import { sfx } from '../ui/sfx'
 import { MatchOverActions, type ReplayProps } from './ClimbingTable'
-import { CoachButton, seatName, TableMenu } from './shared'
+import { CoachButton, CoachHint, EmoteBubbles, EmoteButton, seatAvatar, seatName, TableMenu } from './shared'
+import { HandRankings } from './HandRankings'
+import type { ReactNode } from 'react'
 
 type T = ReturnType<typeof useT>
+
+const AUTO_NEXT_S = 12
 
 const STREET: Record<string, string> = { preflop: '翻牌前', flop: '翻牌', turn: '转牌', river: '河牌', showdown: '摊牌' }
 
@@ -85,13 +89,33 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
     if (legal) sfx.turn()
   }, [update.seq, update.events, legal, readOnly])
 
-  // Auto-continue between hands.
+  // Between hands: count down to the next hand, but stop as soon as the player
+  // touches anything — they may want to study the showdown.
   const needNext = !readOnly && phase === 'handOver' && update.toAct.includes(me) && !spectator
+  const [paused, setPaused] = useState(false)
+  const [left, setLeft] = useState(AUTO_NEXT_S)
   useEffect(() => {
-    if (!needNext) return
-    const timer = setTimeout(() => act({ type: 'next' }), 6000)
-    return () => clearTimeout(timer)
-  }, [needNext, act, update.seq])
+    setPaused(false)
+    setLeft(AUTO_NEXT_S)
+  }, [v.handNo])
+  useEffect(() => {
+    if (!needNext || paused) return
+    const stop = () => setPaused(true)
+    // Mouse events too: not every engine/automation emits pointer events for a mouse.
+    const events = ['pointermove', 'pointerdown', 'mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'] as const
+    // Ignore the first instants so the click that ended the hand doesn't count.
+    const arm = setTimeout(() => events.forEach((e) => window.addEventListener(e, stop, { once: true })), 400)
+    const tick = setInterval(() => setLeft((l) => Math.max(0, l - 1)), 1000)
+    return () => {
+      clearTimeout(arm)
+      clearInterval(tick)
+      events.forEach((e) => window.removeEventListener(e, stop))
+    }
+  }, [needNext, paused])
+  useEffect(() => {
+    if (needNext && !paused && left === 0) act({ type: 'next' })
+  }, [needNext, paused, left, act])
+  const [showRankings, setShowRankings] = useState(false)
 
   const lastAct = (s: number) => {
     for (let i = v.log.length - 1; i >= 0; i--) {
@@ -124,6 +148,10 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
           {t('第 {n} 手 · 盲注 {sb}/{bb}', { n: v.handNo, sb: fmt(Number(v.blinds[0])), bb: fmt(Number(v.blinds[1])) })}
         </span>
         <div className="grow" />
+        <button className="btn small" onClick={() => setShowRankings(true)}>
+          {t('牌型')}
+        </button>
+        {!readOnly && <EmoteButton />}
         {!readOnly && <CoachButton game="texas-holdem" view={v} seat={me} disabled={spectator || !legal} />}
       </div>
 
@@ -171,7 +199,7 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
           <div key={s}>
             <div className="seat" style={{ left: `${pos.x}%`, top: `${pos.y}%`, opacity: p.folded || p.busted ? 0.45 : 1 }}>
               <div style={{ position: 'relative' }}>
-                <Avatar name={seatName(room, s)} seat={s} turn={v.turn === s} ring={winners.has(s) ? 'var(--gold)' : undefined} />
+                <Avatar name={seatName(room, s)} emoji={seatAvatar(room, s)} seat={s} turn={v.turn === s} ring={winners.has(s) ? 'var(--gold)' : undefined} />
                 {v.button === s && (
                   <span className="badge" style={{ left: -10, right: 'auto' }}>
                     D
@@ -199,6 +227,8 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
         )
       })}
 
+      {!readOnly && <EmoteBubbles pos={(s) => (s === me && !spectator ? { x: 50, y: 74 } : seatPos((s - me + n) % n, n))} />}
+
       {!spectator && (
         <div className="bottom" style={{ alignItems: 'center' }}>
           {replay?.overlay}
@@ -206,7 +236,7 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
           <div className="row" style={{ gap: 14, alignItems: 'flex-end' }}>
             <div className="col" style={{ alignItems: 'center', gap: 2 }}>
               <div style={{ position: 'relative' }}>
-                <Avatar name={seatName(room, me)} seat={me} turn={v.turn === me} ring={winners.has(me) ? 'var(--gold)' : undefined} />
+                <Avatar name={seatName(room, me)} emoji={seatAvatar(room, me)} seat={me} turn={v.turn === me} ring={winners.has(me) ? 'var(--gold)' : undefined} />
                 {v.button === me && (
                   <span className="badge" style={{ left: -10, right: 'auto' }}>
                     D
@@ -224,6 +254,7 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
             </div>
             {result?.shown[me] && <span className="tag">{handName(result.shown[me]![1])}</span>}
           </div>
+          <CoachHint game="texas-holdem" view={v} seat={me} active={Boolean(legal)} onAdopt={(a) => act(a)} />
           {legal ? (
             <div className="panel col" style={{ padding: 10, gap: 8, width: 'min(640px, 100%)' }}>
               {minTo != null && (
@@ -285,23 +316,35 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
       )}
 
       {result && phase === 'handOver' && (
-        <div className="panel" style={{ position: 'absolute', top: '22%', left: '50%', transform: 'translateX(-50%)', padding: '12px 18px', zIndex: 50, minWidth: 260 }}>
-          {result.pots.map((p, i) => (
-            <div key={i} className="row" style={{ justifyContent: 'space-between', gap: 16 }}>
-              <span>
-                {t('{who} 赢得 {n}', { who: p.winners.map((w) => seatName(room, w)).join(', '), n: fmt(Number(p.amount)) })}
-              </span>
-              {p.handName && <span className="tag">{handName(p.handName)}</span>}
-            </div>
-          ))}
-          {needNext && (
-            <div className="row" style={{ justifyContent: 'flex-end', marginTop: 8 }}>
-              <button className="btn small primary" onClick={() => act({ type: 'next' })}>
-                {t('下一手')}
-              </button>
-            </div>
-          )}
-        </div>
+        <HandSummary
+          v={v}
+          room={room}
+          me={spectator ? null : me}
+          footer={
+            needNext ? (
+              <div className="row" style={{ justifyContent: 'flex-end', gap: 10 }}>
+                <span className="muted" style={{ fontSize: 13 }}>
+                  {paused ? t('已暂停自动继续') : t('{n} 秒后自动进入下一手（动一下鼠标即可暂停）', { n: left })}
+                </span>
+                <button className="btn small primary" onClick={() => act({ type: 'next' })}>
+                  {t('下一手')}
+                </button>
+              </div>
+            ) : null
+          }
+        />
+      )}
+
+      {showRankings && (
+        <Modal onClose={() => setShowRankings(false)}>
+          <h3 style={{ marginBottom: 10 }}>{t('牌型大小')}</h3>
+          <HandRankings />
+          <div className="row" style={{ justifyContent: 'flex-end', marginTop: 12 }}>
+            <button className="btn" onClick={() => setShowRankings(false)}>
+              {t('好的')}
+            </button>
+          </div>
+        </Modal>
       )}
 
       {!readOnly && update.outcome && (
@@ -324,6 +367,89 @@ export function HoldemTable({ update, room, replay }: { update: GameUpdate; room
           <MatchOverActions isHost={isHost} send={send} />
         </Modal>
       )}
+    </div>
+  )
+}
+
+/** End-of-hand summary: who won what and why, every shown hand with its best five. */
+function HandSummary({ v, room, me, footer }: { v: HoldemView; room: RoomInfo; me: number | null; footer: ReactNode }) {
+  const t = useT()
+  const r = v.lastResult!
+  const handName = (zh: string) => (HAND_NAMES.includes(zh) ? t(zh) : zh)
+  const showdown = r.shown.some(Boolean)
+  const won = (s: number) => r.pots.some((p) => p.winners.includes(s))
+  const mainWinners = r.pots[0]?.winners ?? []
+
+  let verdict = ''
+  if (me !== null && me < r.net.length) {
+    const net = Number(r.net[me])
+    const mine = r.shown[me]
+    const foldEntry = v.log.find((e) => e.seat === me && e.action.type === 'fold')
+    if (foldEntry) verdict = t('你在{street}弃牌（{net}）', { street: t(STREET[foldEntry.street]), net: fmt(net) })
+    else if (!showdown && won(me)) verdict = t('其他人都弃牌了，你赢得底池 +{n}', { n: fmt(net) })
+    else if (mine && won(me)) verdict = t('你以{hand}赢下 +{n}', { hand: handName(mine[1]), n: fmt(net) })
+    else if (mine && mainWinners.length) {
+      const w = mainWinners[0]
+      verdict = t('你的{mine}输给了{who}的{theirs}（{net}）', {
+        mine: handName(mine[1]),
+        who: seatName(room, w),
+        theirs: handName(r.shown[w]?.[1] ?? ''),
+        net: fmt(net),
+      })
+    }
+  }
+  if (!verdict && !showdown && mainWinners.length) verdict = t('{who} 在其他人弃牌后赢得底池', { who: seatName(room, mainWinners[0]) })
+
+  return (
+    <div className="panel col hand-summary" style={{ position: 'absolute', top: 'calc(56px + var(--safe-t))', left: '50%', transform: 'translateX(-50%)', padding: '12px 16px', zIndex: 50, width: 'min(560px, 94vw)', maxHeight: '64vh', overflow: 'auto', gap: 8 }}>
+      {verdict && <b style={{ fontSize: 16 }}>{verdict}</b>}
+      {r.pots.map((p, i) => (
+        <div key={i} className="row" style={{ justifyContent: 'space-between', gap: 12, fontSize: 14 }}>
+          <span>
+            {r.pots.length > 1 ? t(i === 0 ? '主池' : '边池 {n}', { n: i }) + ' · ' : ''}
+            {t('{who} 赢得 {n}', { who: p.winners.map((w) => seatName(room, w)).join(', '), n: fmt(Number(p.amount)) })}
+          </span>
+          {p.handName && <span className="tag">{handName(p.handName)}</span>}
+        </div>
+      ))}
+      {showdown && (
+        <div className="col" style={{ gap: 6, marginTop: 4 }}>
+          {r.shown.map((sh, s) => {
+            if (!sh) return null
+            const best = new Set(r.best?.[s] ?? [])
+            const net = Number(r.net[s])
+            return (
+              <div key={s} className="row wrap" style={{ gap: 8, padding: '6px 8px', borderRadius: 10, background: won(s) ? 'rgba(242,193,78,.14)' : 'transparent' }}>
+                <b style={{ minWidth: 70 }}>{seatName(room, s)}</b>
+                <div className="row" style={{ gap: 2 }}>
+                  {sh[0].map((c) => (
+                    <div key={c} style={{ opacity: best.size && !best.has(c) ? 0.3 : 1 }}>
+                      <Card code={c} width={30} />
+                    </div>
+                  ))}
+                </div>
+                <span className="muted">+</span>
+                <div className="row" style={{ gap: 2 }}>
+                  {r.board.map((c) => (
+                    <div key={c} style={{ opacity: best.has(c) ? 1 : 0.3 }}>
+                      <Card code={c} width={26} />
+                    </div>
+                  ))}
+                </div>
+                <span className="tag">{handName(sh[1])}</span>
+                <span style={{ marginLeft: 'auto', fontWeight: 700, color: net >= 0 ? 'var(--ok)' : 'var(--danger)' }}>
+                  {net > 0 ? '+' : ''}
+                  {fmt(net)}
+                </span>
+              </div>
+            )
+          })}
+          <div className="muted" style={{ fontSize: 12 }}>
+            {t('半透明的牌不在该玩家的最佳五张里。')}
+          </div>
+        </div>
+      )}
+      {footer}
     </div>
   )
 }

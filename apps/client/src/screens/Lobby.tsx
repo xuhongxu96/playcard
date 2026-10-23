@@ -63,6 +63,18 @@ function OptionsForm({ room, editable }: { room: RoomInfo; editable: boolean }) 
       </div>
     )
   }
+  if (game === 'doudizhu') {
+    return (
+      <div className="col" style={{ gap: 14 }}>
+        <Field label={t('局数')}>
+          <Seg disabled={!editable} value={num('rounds')} onChange={(v) => set({ rounds: v })} options={[1, 3, 5, 10].map((v) => ({ value: v, label: `${v}` }))} />
+        </Field>
+        <div className="muted" style={{ fontSize: 13 }}>
+          {t('叫分 1–3 分，炸弹和王炸翻倍，春天 / 反春再翻倍。')}
+        </div>
+      </div>
+    )
+  }
   if (game === 'zhengshangyou') {
     return (
       <div className="col" style={{ gap: 14 }}>

@@ -7,15 +7,15 @@ use pc_ai::{search_stats, SearchConfig, SearchGame};
 use pc_core::{Card, Level, Rng, Seat};
 use rand::seq::SliceRandom;
 
-use crate::combo::{Combo, ComboKind, ComboRules};
+use crate::combo::{Combo, ComboKind, ComboRules, Teams};
 use crate::query::sort_for_hints;
-use crate::trick::TrickPlay;
+use crate::trick::{PassRecord, TrickPlay};
 
 #[derive(Clone)]
 pub struct ClimbState<R: ComboRules + Clone> {
     pub rules: R,
     pub trick: TrickPlay,
-    pub teams: bool,
+    pub teams: Teams,
     /// Play rollouts with the full Normal heuristic (accurate but slower;
     /// worthwhile once hands are small).
     pub heuristic_rollout: bool,
@@ -24,10 +24,11 @@ pub struct ClimbState<R: ComboRules + Clone> {
 impl<R: ComboRules + Clone> ClimbState<R> {
     fn deal_over(&self) -> bool {
         let t = &self.trick;
-        if self.teams {
-            (0..2).any(|team| t.finished.iter().filter(|&&s| s as usize % 2 == team).count() == 2)
-        } else {
-            t.finished.len() + 1 >= t.players()
+        match self.teams {
+            Teams::Opposite => (0..2).any(|team| t.finished.iter().filter(|&&s| s as usize % 2 == team).count() == 2),
+            Teams::None => t.finished.len() + 1 >= t.players(),
+            // 斗地主: the deal ends as soon as anyone goes out.
+            Teams::Landlord(_) => !t.finished.is_empty(),
         }
     }
 
@@ -98,20 +99,25 @@ impl<R: ComboRules + Clone> SearchGame for Climb<R> {
         let n = s.trick.players();
         let ranking = s.ranking();
         let place = |seat: Seat| ranking.iter().position(|&x| x == seat).unwrap();
-        if s.teams {
-            let winner = ranking[0] as usize % 2;
-            let partner_place = place((ranking[0] + 2) % 4);
-            let up = [0.0, 3.0, 2.0, 1.0][partner_place];
-            (0..n).map(|p| if p % 2 == winner { 0.5 + up / 6.0 } else { 0.5 - up / 6.0 }).collect()
-        } else {
-            (0..n as Seat).map(|p| 1.0 - place(p) as f32 / (n - 1) as f32).collect()
+        match s.teams {
+            Teams::Opposite => {
+                let winner = ranking[0] as usize % 2;
+                let partner_place = place((ranking[0] + 2) % 4);
+                let up = [0.0, 3.0, 2.0, 1.0][partner_place];
+                (0..n).map(|p| if p % 2 == winner { 0.5 + up / 6.0 } else { 0.5 - up / 6.0 }).collect()
+            }
+            Teams::None => (0..n as Seat).map(|p| 1.0 - place(p) as f32 / (n - 1) as f32).collect(),
+            Teams::Landlord(_) => {
+                let first = ranking[0];
+                (0..n as Seat).map(|p| if s.teams.allied(p, first, n) { 1.0 } else { 0.0 }).collect()
+            }
         }
     }
 }
 
 /// Cheap policy: lead the lowest rank group; follow singles/pairs/triples with
 /// the cheapest same-size group; otherwise pass. Never overplays a partner.
-fn fast_move<R: ComboRules>(rules: &R, t: &TrickPlay, seat: Seat, teams: bool, rng: &mut Rng) -> Move {
+fn fast_move<R: ComboRules>(rules: &R, t: &TrickPlay, seat: Seat, teams: Teams, rng: &mut Rng) -> Move {
     let hand = &t.hands[seat as usize];
     let mut by_order: Vec<(u8, Vec<Card>)> = Vec::new();
     for &c in hand {
@@ -135,7 +141,7 @@ fn fast_move<R: ComboRules>(rules: &R, t: &TrickPlay, seat: Seat, teams: bool, r
             as_combo(&group[..n], kind).or_else(|| as_combo(&group[..1], ComboKind::Single))
         }
         Some((top_seat, top)) => {
-            if teams && (*top_seat + 2) % 4 == seat {
+            if *top_seat != seat && teams.allied(*top_seat, seat, t.players()) {
                 return None;
             }
             let need = match top.kind {
@@ -162,7 +168,7 @@ fn fast_move<R: ComboRules>(rules: &R, t: &TrickPlay, seat: Seat, teams: bool, r
             // Bomb when an opponent is about to go out.
             let n = t.players() as Seat;
             let threatened = (0..n).any(|s| {
-                s != seat && (!teams || (s + 2) % 4 != seat) && t.is_active(s) && t.hands[s as usize].len() <= 4
+                !teams.allied(s, seat, t.players()) && t.is_active(s) && t.hands[s as usize].len() <= 4
             });
             if !threatened {
                 return None;
@@ -184,6 +190,10 @@ pub struct Knowledge<'a> {
     pub hand_counts: &'a [usize],
     /// Cards known to sit in a particular hand (e.g. tribute exchanges).
     pub known: Vec<(Seat, Card)>,
+    /// Public passes: sampled hands should rarely be able to beat what a
+    /// player declined (see [`determinize_with`]).
+    pub passes: &'a [PassRecord],
+    pub teams: Teams,
 }
 
 pub fn determinize(k: &Knowledge, rng: &mut Rng) -> Vec<Vec<Card>> {
@@ -219,6 +229,60 @@ pub fn determinize(k: &Knowledge, rng: &mut Rng) -> Vec<Vec<Card>> {
     hands
 }
 
+/// Samples per determinization when pass inference is on.
+const INFERENCE_TRIES: usize = 10;
+
+/// Could `hand` beat `combo` with a same-kind single / pair / triple? (Bombs
+/// are ignored: players keep them on purpose.) Wild cards are not counted, so
+/// this errs towards "could not".
+fn could_beat<R: ComboRules>(rules: &R, hand: &[Card], combo: &Combo) -> bool {
+    let need = match combo.kind {
+        ComboKind::Single => 1,
+        ComboKind::Pair => 2,
+        ComboKind::Triple => 3,
+        _ => return false,
+    };
+    let mut groups: Vec<(u8, u8, usize)> = Vec::new(); // (order, rank, count)
+    for &c in hand {
+        let o = rules.order(c);
+        match groups.iter_mut().find(|g| g.0 == o && g.1 == c.rank) {
+            Some(g) => g.2 += 1,
+            None => groups.push((o, c.rank, 1)),
+        }
+    }
+    groups.iter().any(|&(o, _, cnt)| o > combo.key && cnt >= need)
+}
+
+/// Like [`determinize`], but prefers samples consistent with the public
+/// passes: a player who declined to beat an opponent's single / pair / triple
+/// probably can't. (Hands only shrink during play, so a pass stays informative.)
+/// Takes the most consistent of a few samples, so inference never blocks play.
+pub fn determinize_with<R: ComboRules>(k: &Knowledge, rules: &R, rng: &mut Rng) -> Vec<Vec<Card>> {
+    let n = k.hand_counts.len();
+    let relevant: Vec<&PassRecord> = k
+        .passes
+        .iter()
+        .filter(|p| p.seat != k.me && !k.teams.allied(p.seat, p.over, n))
+        .filter(|p| matches!(p.combo.kind, ComboKind::Single | ComboKind::Pair | ComboKind::Triple))
+        .collect();
+    if relevant.is_empty() {
+        return determinize(k, rng);
+    }
+    let mut best: Option<(usize, Vec<Vec<Card>>)> = None;
+    for _ in 0..INFERENCE_TRIES {
+        let hands = determinize(k, rng);
+        let violations = relevant.iter().filter(|p| could_beat(rules, &hands[p.seat as usize], &p.combo)).count();
+        if best.as_ref().is_none_or(|(v, _)| violations < *v) {
+            let done = violations == 0;
+            best = Some((violations, hands));
+            if done {
+                break;
+            }
+        }
+    }
+    best.expect("at least one sample").1
+}
+
 pub fn iterations(level: Level) -> usize {
     match level {
         Level::Easy | Level::Normal => 0,
@@ -236,7 +300,7 @@ pub fn iterations(level: Level) -> usize {
 pub fn search_move<R: ComboRules + Clone>(
     rules: &R,
     base: &TrickPlay,
-    teams: bool,
+    teams: Teams,
     knowledge: &Knowledge,
     level: Level,
     heuristic: &Move,
@@ -249,7 +313,7 @@ pub fn search_move<R: ComboRules + Clone>(
         knowledge.me,
         |rng| {
             let mut trick = base.clone();
-            trick.hands = determinize(knowledge, rng);
+            trick.hands = determinize_with(knowledge, rules, rng);
             ClimbState { rules: rules.clone(), trick, teams, heuristic_rollout }
         },
         cfg,
@@ -285,8 +349,10 @@ mod tests {
     }
 
     fn state(hands: &[&str], leader: Seat, teams: bool) -> ClimbState<Toy> {
+        let partner_lead = teams;
+        let teams = if teams { Teams::Opposite } else { Teams::None };
         let hands = hands.iter().map(|h| cards(h)).collect();
-        ClimbState { rules: Toy, trick: TrickPlay::new(hands, leader, teams), teams, heuristic_rollout: false }
+        ClimbState { rules: Toy, trick: TrickPlay::new(hands, leader, partner_lead), teams, heuristic_rollout: false }
     }
 
     #[test]
@@ -386,6 +452,8 @@ mod tests {
             hand_counts: &counts,
             // Mine (ignored), a known card for seat 2, and a card no longer in the pool.
             known: vec![(0, Card::new(9, pc_core::Suit::Hearts)), (2, Card::new(13, pc_core::Suit::Hearts)), (1, Card::new(5, pc_core::Suit::Spades))],
+            passes: &[],
+            teams: Teams::None,
         };
         let mut rng = rng_from_seed(5);
         let hands = determinize(&k, &mut rng);
@@ -397,8 +465,35 @@ mod tests {
         // Pool runs dry: hands are filled as far as possible.
         let tiny = cards("3S 4S 5S");
         let big = [1, 10];
-        let k = Knowledge { me: 0, deck: tiny, my_hand: &my_hand[..1], played: &[], hand_counts: &big, known: vec![] };
+        let k = Knowledge { me: 0, deck: tiny, my_hand: &my_hand[..1], played: &[], hand_counts: &big, known: vec![], passes: &[], teams: Teams::None };
         assert_eq!(determinize(&k, &mut rng)[1].len(), 2);
+    }
+
+    #[test]
+    fn passes_steer_the_sampled_hands() {
+        // Seat 1 declined my pair of queens; seat 2 is my partner (Opposite, 4 seats)
+        // and its passes over me are not informative.
+        let deck = pc_core::build_deck(1, false);
+        let my_hand = cards("2C 3C");
+        let counts = [2usize, 12, 12, 12];
+        let queens = Combo::new(ComboKind::Pair, 12, 1, cards("QS QH"));
+        let over_nine = PassRecord { seat: 1, over: 0, combo: queens.clone() };
+        let partner = PassRecord { seat: 2, over: 0, combo: queens };
+        let passes = [over_nine, partner];
+        let k = Knowledge { me: 0, deck, my_hand: &my_hand, played: &[], hand_counts: &counts, known: vec![], passes: &passes, teams: Teams::Opposite };
+        let mut rng = rng_from_seed(9);
+        let (mut consistent, mut plain) = (0, 0);
+        for _ in 0..200 {
+            let with = determinize_with(&k, &Toy, &mut rng);
+            let without = determinize(&k, &mut rng);
+            consistent += usize::from(!could_beat(&Toy, &with[1], &passes[0].combo));
+            plain += usize::from(!could_beat(&Toy, &without[1], &passes[0].combo));
+        }
+        assert!(consistent > plain + 20, "inference: {consistent} vs {plain} consistent samples");
+        // Kinds other than single/pair/triple are not used; no passes → plain sampling.
+        assert!(!could_beat(&Toy, &cards("AS AH"), &Combo::new(ComboKind::Straight, 5, 5, vec![])));
+        let k2 = Knowledge { passes: &[], ..k };
+        assert_eq!(determinize_with(&k2, &Toy, &mut rng_from_seed(1)), determinize(&k2, &mut rng_from_seed(1)));
     }
 
     #[test]
@@ -410,18 +505,18 @@ mod tests {
         let base = TrickPlay::new(vec![cards("3S 4S 5S 6S"), Vec::new()], 0, false);
         let my_hand = cards("3S 4S 5S 6S");
         let counts = [4, 1];
-        let k = Knowledge { me: 0, deck: pc_core::build_deck(1, false), my_hand: &my_hand, played: &[], hand_counts: &counts, known: vec![] };
+        let k = Knowledge { me: 0, deck: pc_core::build_deck(1, false), my_hand: &my_hand, played: &[], hand_counts: &counts, known: vec![], passes: &[], teams: Teams::None };
         let heuristic = Some(c("3S"));
-        let free = search_move(&Toy, &base, false, &k, Level::Hard, &heuristic, false, false, &mut rng).unwrap();
+        let free = search_move(&Toy, &base, Teams::None, &k, Level::Hard, &heuristic, false, false, &mut rng).unwrap();
         assert_eq!(free.unwrap().kind, ComboKind::Straight, "a straight the lone card can't answer wins");
-        let anchored = search_move(&Toy, &base, false, &k, Level::Hard, &heuristic, true, false, &mut rng).unwrap();
+        let anchored = search_move(&Toy, &base, Teams::None, &k, Level::Hard, &heuristic, true, false, &mut rng).unwrap();
         assert_eq!(anchored.unwrap().kind, ComboKind::Straight, "a clearly better move overrides the anchor");
         // A heuristic move pruned from the candidates is kept.
         let pruned = Some(Combo::new(ComboKind::Bomb, 2, 1, cards("2S 2H 2D 2C")));
-        let kept = search_move(&Toy, &base, false, &k, Level::Hard, &pruned, true, false, &mut rng).unwrap();
+        let kept = search_move(&Toy, &base, Teams::None, &k, Level::Hard, &pruned, true, false, &mut rng).unwrap();
         assert_eq!(kept, pruned);
         // Anchored on the best move: keeps it.
         let best = Some(c("3S 4S 5S 6S"));
-        assert_eq!(search_move(&Toy, &base, false, &k, Level::Hard, &best, true, false, &mut rng).unwrap(), best);
+        assert_eq!(search_move(&Toy, &base, Teams::None, &k, Level::Hard, &best, true, false, &mut rng).unwrap(), best);
     }
 }

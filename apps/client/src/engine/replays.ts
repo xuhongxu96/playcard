@@ -24,7 +24,7 @@ export function listReplays(): SavedReplay[] {
   }
 }
 
-export function saveReplay(data: ReplayData, seat: number | null, room: RoomInfo | null) {
+export function saveReplay(data: ReplayData, seat: number | null, room: RoomInfo | null): string {
   const names = (room?.seats ?? []).map((s, i) => {
     if (s.kind.type === 'bot') return `AI·${t(LEVEL_NAME[s.kind.level])}`
     if (s.kind.type === 'llm') return `${t('大模型')}·${s.kind.profile}`
@@ -38,6 +38,7 @@ export function saveReplay(data: ReplayData, seat: number | null, room: RoomInfo
     /* storage full or unavailable: replay just isn't kept */
   }
   latest = entry
+  return entry.id
 }
 
 /** The most recent replay in memory (works even without storage). */

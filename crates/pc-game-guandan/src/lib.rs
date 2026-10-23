@@ -8,6 +8,7 @@
 pub mod rules;
 
 use pc_climbing::{
+    PassRecord,    Teams,
     search_move, Knowledge, QueryCtx,
     climbing_query, heuristic_choose, sort_for_hints, Combo, ComboRules, Planner, Situation, TableAct, TrickEvent,
     TrickPlay,
@@ -154,6 +155,8 @@ pub struct View {
     pub table: Vec<Option<TableAct>>,
     pub finished: Vec<Seat>,
     pub played: Vec<Card>,
+    /// Public record of passes this deal (what each pass declined).
+    pub pass_log: Vec<PassRecord>,
     pub tribute: Vec<TributeLink>,
     pub last_result: Option<DealResult>,
     /// Cards this player may give / return in the tribute phases.
@@ -415,6 +418,7 @@ impl Game for GuanDan {
             table: t.table.clone(),
             finished: t.finished.clone(),
             played: t.played.clone(),
+            pass_log: t.pass_log.clone(),
             tribute,
             last_result: state.last_result.clone(),
             tribute_options,
@@ -590,6 +594,7 @@ fn public_trick(view: &View) -> TrickPlay {
         finished: view.finished.clone(),
         table: view.table.clone(),
         played: view.played.clone(),
+        pass_log: view.pass_log.clone(),
         partner_takes_lead: true,
     }
 }
@@ -631,7 +636,7 @@ impl Bot<GuanDan> for HeuristicBot {
                     last: view.last.as_ref().map(|(s, c)| (*s, c)),
                     hand_counts: &view.hand_counts,
                     finished: &view.finished,
-                    teams: true,
+                    teams: Teams::Opposite,
                     close: 3,
                     follow_threshold: None,
                 };
@@ -660,8 +665,10 @@ impl Bot<GuanDan> for HeuristicBot {
                         played: &view.played,
                         hand_counts: &view.hand_counts,
                         known,
+                        passes: &view.pass_log,
+                        teams: Teams::Opposite,
                     };
-                    search_move(&rules, &public_trick(view), true, &knowledge, self.level, &heuristic, true, true, rng)
+                    search_move(&rules, &public_trick(view), Teams::Opposite, &knowledge, self.level, &heuristic, true, true, rng)
                 });
                 let choice = match searched.flatten() {
                     Some(m) => m,

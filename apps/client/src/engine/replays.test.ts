@@ -11,7 +11,7 @@ const room = {
     { kind: { type: 'llm', profile: 'claude', fallback: 'hard' }, occupant: null, name: '', connected: true },
     { kind: { type: 'human' }, occupant: 7, name: 'x', connected: true },
   ],
-  clients: [{ id: 7, name: '小红', connected: true }],
+  clients: [{ id: 7, name: '小红', connected: true, avatar: '' }],
 } as unknown as RoomInfo
 
 describe('replays', () => {

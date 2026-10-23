@@ -27,6 +27,16 @@ pub enum TrickEvent {
     Finished { seat: Seat, place: u8 },
 }
 
+/// A player declined to beat `combo` (played by `over`). Public information
+/// the AI uses to infer what that player lacks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+pub struct PassRecord {
+    pub seat: Seat,
+    pub over: Seat,
+    pub combo: Combo,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TrickPlay {
     pub hands: Vec<Vec<Card>>,
@@ -40,6 +50,9 @@ pub struct TrickPlay {
     pub played: Vec<Card>,
     /// 接风: when a finished player's last play wins the trick, their partner leads.
     pub partner_takes_lead: bool,
+    /// Every pass this deal, with what it declined.
+    #[serde(default)]
+    pub pass_log: Vec<PassRecord>,
 }
 
 impl TrickPlay {
@@ -57,6 +70,7 @@ impl TrickPlay {
             table: vec![None; n],
             played: Vec::new(),
             partner_takes_lead,
+            pass_log: Vec::new(),
         }
     }
 
@@ -133,6 +147,9 @@ impl TrickPlay {
             return Err(illegal("cannot pass when leading"));
         };
         let top_seat = *top_seat;
+        if let Some((_, combo)) = &self.last {
+            self.pass_log.push(PassRecord { seat, over: top_seat, combo: combo.clone() });
+        }
         self.table[seat as usize] = Some(TableAct::Pass);
         self.passes += 1;
         let mut events = vec![TrickEvent::Passed { seat }];

@@ -371,7 +371,7 @@ mod tests {
         cfg.bot_delay = Duration::from_millis(5);
         let host = start_host(cfg).await.unwrap();
         let mut local = host.local_client();
-        local.send(ClientMsg::Hello { name: "h".into(), token: Some(host.token.clone()), version: PROTOCOL_VERSION });
+        local.send(ClientMsg::Hello { name: "h".into(), token: Some(host.token.clone()), version: PROTOCOL_VERSION, avatar: String::new() });
         local.send(ClientMsg::Configure { game: "texas-holdem".into(), options: Value::Null, players: 6 });
         local.send(ClientMsg::SetSeat { seat: 0, kind: SeatKind::Bot { level: Level::Easy } });
         local.send(ClientMsg::Start);
@@ -424,14 +424,14 @@ mod tests {
 
         // Host configures a 4-seat 争上游 with one human seat for the guest.
         let mut local = host.local_client();
-        local.send(ClientMsg::Hello { name: "房主".into(), token: Some(host.token.clone()), version: PROTOCOL_VERSION });
+        local.send(ClientMsg::Hello { name: "房主".into(), token: Some(host.token.clone()), version: PROTOCOL_VERSION, avatar: String::new() });
         local.send(ClientMsg::Configure { game: "zhengshangyou".into(), options: json!({"rounds": 1}), players: 4 });
         local.send(ClientMsg::SetSeat { seat: 0, kind: SeatKind::Bot { level: Level::Normal } });
         local.send(ClientMsg::SetSeat { seat: 1, kind: SeatKind::Human });
 
         let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
         let send = |m: ClientMsg| TMsg::Text(serde_json::to_string(&m).unwrap().into());
-        ws.send(send(ClientMsg::Hello { name: "客人".into(), token: None, version: PROTOCOL_VERSION })).await.unwrap();
+        ws.send(send(ClientMsg::Hello { name: "客人".into(), token: None, version: PROTOCOL_VERSION, avatar: String::new() })).await.unwrap();
         ws.send(send(ClientMsg::TakeSeat { seat: 1 })).await.unwrap();
         tokio::time::sleep(Duration::from_millis(100)).await;
         local.send(ClientMsg::Start);
@@ -522,7 +522,7 @@ mod tests {
     }
 
     fn hello(name: &str, token: Option<String>) -> ClientMsg {
-        ClientMsg::Hello { name: name.into(), token, version: PROTOCOL_VERSION }
+        ClientMsg::Hello { name: name.into(), token, version: PROTOCOL_VERSION, avatar: String::new() }
     }
 
     #[tokio::test(flavor = "multi_thread")]

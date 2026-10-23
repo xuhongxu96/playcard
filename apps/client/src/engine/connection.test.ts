@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllGlobals())
 describe('wsConnection', () => {
   it('sends hello on open, queues while closed, delivers messages', () => {
     const h = handlers()
-    const conn = wsConnection('ws://h/ws', h, () => ({ type: 'hello', name: 'a', token: null, version: 1 }))
+    const conn = wsConnection('ws://h/ws', h, () => ({ type: 'hello', name: 'a', token: null, version: 1, avatar: '' }))
     expect(h.onStatus).toHaveBeenLastCalledWith('connecting')
     conn.send({ type: 'ping', t: 1 })
     const ws = FakeWebSocket.instances[0]
@@ -35,7 +35,7 @@ describe('wsConnection', () => {
   it('reconnects with backoff, then gives up', () => {
     vi.useFakeTimers()
     const h = handlers()
-    wsConnection('ws://h/ws', h, () => ({ type: 'hello', name: 'a', token: 't', version: 1 }))
+    wsConnection('ws://h/ws', h, () => ({ type: 'hello', name: 'a', token: 't', version: 1, avatar: '' }))
     for (let i = 0; i < 12; i++) {
       FakeWebSocket.instances.at(-1)!.drop()
       expect(h.onStatus).toHaveBeenLastCalledWith('reconnecting')
@@ -46,7 +46,7 @@ describe('wsConnection', () => {
     expect(h.onStatus).toHaveBeenLastCalledWith('closed')
     // A successful reopen resets the backoff.
     const h2 = handlers()
-    wsConnection('ws://h/ws', h2, () => ({ type: 'hello', name: 'a', token: null, version: 1 }))
+    wsConnection('ws://h/ws', h2, () => ({ type: 'hello', name: 'a', token: null, version: 1, avatar: '' }))
     FakeWebSocket.instances.at(-1)!.drop()
     vi.advanceTimersByTime(10_000)
     FakeWebSocket.instances.at(-1)!.open()

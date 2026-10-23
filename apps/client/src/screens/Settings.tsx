@@ -92,6 +92,8 @@ function ProfileEditor({ profile, onDone }: { profile: LlmProfile; onDone: () =>
   )
 }
 
+const AVATARS = ['', '🐼', '🦊', '🐯', '🐸', '🐵', '🐧', '🦁', '🐨', '🐶', '🐱', '🐲']
+
 export function Settings({ onBack }: { onBack: () => void }) {
   const t = useT()
   const s = useSettings()
@@ -125,6 +127,22 @@ export function Settings({ onBack }: { onBack: () => void }) {
               ]}
             />
           </Field>
+          <Field label={t('头像')}>
+            <div className="row wrap" style={{ gap: 4 }}>
+              {AVATARS.map((a) => (
+                <button
+                  key={a || 'none'}
+                  className={`btn small ${s.avatar === a ? 'primary' : 'ghost'}`}
+                  style={{ fontSize: a ? 20 : 13, minWidth: 40 }}
+                  onClick={() => s.set({ avatar: a })}
+                  aria-label={a || t('名字首字')}
+                >
+                  {a || t('名字首字')}
+                </button>
+              ))}
+            </div>
+          </Field>
+          <Toggle value={s.coach} onChange={(coach) => s.set({ coach })} label={t('练习模式：轮到我时显示 AI 建议')} />
           <Field label={t('昵称')}>
             <input value={s.name} maxLength={24} placeholder={t('玩家')} onChange={(e) => s.set({ name: e.target.value })} />
           </Field>

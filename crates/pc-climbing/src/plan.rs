@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use pc_core::{remove_cards, Card, Level, Rng, Seat};
 use rand::Rng as _;
 
-use crate::combo::{Combo, ComboKind, ComboRules};
+use crate::combo::{Combo, ComboKind, ComboRules, Teams};
 
 const NODE_BUDGET: usize = 2500;
 
@@ -116,8 +116,8 @@ pub struct Situation<'a> {
     pub last: Option<(Seat, &'a Combo)>,
     pub hand_counts: &'a [usize],
     pub finished: &'a [Seat],
-    /// Partnership game (seat `s` and `s + n/2` are partners).
-    pub teams: bool,
+    /// Who plays with whom.
+    pub teams: Teams,
     /// An opponent with at most this many cards is "about to go out"
     /// (3 suits 争上游; long 掼蛋 hands warrant reacting earlier).
     pub close: usize,
@@ -131,11 +131,11 @@ impl Situation<'_> {
     }
 
     pub fn partner(&self) -> Option<Seat> {
-        self.teams.then(|| (self.me + self.n() as Seat / 2) % self.n() as Seat)
+        self.teams.partner(self.me, self.n())
     }
 
     pub fn is_opponent(&self, s: Seat) -> bool {
-        s != self.me && Some(s) != self.partner()
+        !self.teams.allied(self.me, s, self.n())
     }
 
     /// Fewest cards held by an active opponent.
@@ -279,6 +279,7 @@ mod tests {
     }
 
     fn sit<'a>(me: Seat, hand: &'a [Card], last: Option<(Seat, &'a Combo)>, counts: &'a [usize], teams: bool) -> Situation<'a> {
+        let teams = if teams { Teams::Opposite } else { Teams::None };
         Situation { me, hand, last, hand_counts: counts, finished: &[], teams, close: 3, follow_threshold: None }
     }
 

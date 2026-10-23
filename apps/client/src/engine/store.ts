@@ -17,6 +17,7 @@ import {
 import { botDelayMs, displayName, useSettings } from './settings'
 import { t } from './i18n'
 import { saveReplay } from './replays'
+import { recordMatch } from './stats'
 
 export interface Toast {
   id: number
@@ -26,9 +27,13 @@ export interface Toast {
 
 export interface ChatLine {
   from: string
+  seat: number | null
   text: string
   at: number
 }
+
+/** Chat messages starting with this are emotes shown at the sender's seat. */
+export const EMOTE_PREFIX = 'emote:'
 
 interface Session {
   mode: Mode | null
@@ -48,6 +53,7 @@ interface Session {
   leave: () => void
   send: (msg: ClientMsg) => void
   act: (action: unknown) => void
+  emote: (e: string) => void
   toast: (text: string, kind?: Toast['kind']) => void
 }
 
@@ -103,7 +109,10 @@ export const useSession = create<Session>((set, get) => {
       case 'game': {
         const { type: _t, ...u } = m
         const update = u as GameUpdate
-        if (update.replay && !get().update?.replay) saveReplay(update.replay, update.seat, get().room)
+        if (update.replay && !get().update?.replay) {
+          const id = saveReplay(update.replay, update.seat, get().room)
+          recordMatch(id, update, get().room)
+        }
         set({ update })
         break
       }
@@ -114,7 +123,7 @@ export const useSession = create<Session>((set, get) => {
         break
       }
       case 'chat':
-        set((s) => ({ chat: [...s.chat.slice(-50), { from: m.from, text: m.text, at: Date.now() }] }))
+        set((s) => ({ chat: [...s.chat.slice(-50), { from: m.from, seat: m.seat, text: m.text, at: Date.now() }] }))
         break
       default:
         break
@@ -138,7 +147,7 @@ export const useSession = create<Session>((set, get) => {
         { name: t('{name} 的牌桌', { name: displayName() }), botDelay: botDelayMs(s.botSpeed), profiles: () => useSettings.getState().profiles },
       )
       set({ ...reset, mode: 'local', conn })
-      conn.send({ type: 'hello', name: displayName(), token: LOCAL_HOST_TOKEN, version: PROTOCOL_VERSION })
+      conn.send({ type: 'hello', name: displayName(), token: LOCAL_HOST_TOKEN, version: PROTOCOL_VERSION, avatar: useSettings.getState().avatar })
       unsubSpeed?.()
       unsubSpeed = useSettings.subscribe((st, prev) => {
         if (st.botSpeed !== prev.botSpeed) conn.setBotDelay(botDelayMs(st.botSpeed))
@@ -153,6 +162,7 @@ export const useSession = create<Session>((set, get) => {
         name: displayName(),
         token: readToken(wsUrl) ?? hostToken,
         version: PROTOCOL_VERSION,
+        avatar: useSettings.getState().avatar,
       }))
       set({ ...reset, mode: 'remote', conn })
     },
@@ -163,7 +173,7 @@ export const useSession = create<Session>((set, get) => {
       try {
         const { conn, info } = await hostConnection(roomName, { onMessage: onMessage(null), onStatus })
         set({ conn, hostInfo: info })
-        conn.send({ type: 'hello', name: displayName(), token: info.token, version: PROTOCOL_VERSION })
+        conn.send({ type: 'hello', name: displayName(), token: info.token, version: PROTOCOL_VERSION, avatar: useSettings.getState().avatar })
       } catch (e) {
         set({ mode: null, status: 'idle' })
         get().toast(t('无法创建房间：{e}', { e: String(e) }))
@@ -177,6 +187,7 @@ export const useSession = create<Session>((set, get) => {
 
     send: (msg) => get().conn?.send(msg),
     act: (action) => get().conn?.send({ type: 'action', action: action as never }),
+    emote: (e) => get().conn?.send({ type: 'chat', text: EMOTE_PREFIX + e }),
 
     toast: (text, kind = 'error') => {
       const id = ++toastId

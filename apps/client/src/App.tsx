@@ -11,10 +11,12 @@ import { ClimbingTable } from './games/ClimbingTable'
 import { HoldemTable } from './games/HoldemTable'
 import { Toasts } from './ui/common'
 import { Replay } from './screens/Replay'
+import { Rules } from './screens/Rules'
+import { Stats } from './screens/Stats'
 import { latest, listReplays, type SavedReplay } from './engine/replays'
 import { useT } from './engine/i18n'
 
-type Page = 'home' | 'join' | 'settings' | 'host'
+type Page = 'home' | 'join' | 'settings' | 'host' | 'rules' | 'stats'
 
 function HostSetup({ onBack }: { onBack: () => void }) {
   const t = useT()
@@ -103,7 +105,9 @@ export function App() {
   } else if (page === 'join') body = <Join onBack={() => setPage('home')} />
   else if (page === 'settings') body = <Settings onBack={() => setPage('home')} />
   else if (page === 'host') body = <HostSetup onBack={() => setPage('home')} />
-  else body = <Home onJoin={() => setPage('join')} onSettings={() => setPage('settings')} onHost={() => setPage('host')} onReplay={setReplay} />
+  else if (page === 'rules') body = <Rules onBack={() => setPage('home')} />
+  else if (page === 'stats') body = <Stats onBack={() => setPage('home')} />
+  else body = <Home onJoin={() => setPage('join')} onSettings={() => setPage('settings')} onHost={() => setPage('host')} onReplay={setReplay} onRules={() => setPage('rules')} onStats={() => setPage('stats')} />
 
   return (
     <>

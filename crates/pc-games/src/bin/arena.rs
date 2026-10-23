@@ -50,6 +50,13 @@ fn main() {
         }
         eprintln!("match {m}: {:?} ({})", out.scores, out.summary);
     }
+    // Per-seat averages: fair when the two sides hold different numbers of seats.
+    let (na, nb) = (players.div_ceil(2), players / 2);
+    println!(
+        "per seat per match: {a:?} {:+.2}, {b:?} {:+.2}",
+        score_a as f64 / (na as f64 * matches as f64),
+        score_b as f64 / (nb as f64 * matches as f64)
+    );
     if deals > 0 {
         println!("deals: {deals}, level gain for {a:?} per deal: {:+.3}", deal_score as f64 / deals as f64);
     }

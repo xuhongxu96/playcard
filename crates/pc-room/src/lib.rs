@@ -71,6 +71,7 @@ impl RoomError {
 
 struct Client {
     name: String,
+    avatar: String,
     token: String,
     connected: bool,
     greeted: bool,
@@ -141,7 +142,7 @@ impl Room {
     pub fn handle(&mut self, input: Input) -> Vec<Output> {
         match input {
             Input::Connected(c) => {
-                self.clients.insert(c, Client { name: String::new(), token: String::new(), connected: true, greeted: false });
+                self.clients.insert(c, Client { name: String::new(), avatar: String::new(), token: String::new(), connected: true, greeted: false });
             }
             Input::Disconnected(c) => self.disconnect(c),
             Input::Message(c, msg) => {
@@ -171,7 +172,7 @@ impl Room {
                 .clients
                 .iter()
                 .filter(|(_, c)| c.greeted)
-                .map(|(&id, c)| ClientInfo { id, name: c.name.clone(), connected: c.connected })
+                .map(|(&id, c)| ClientInfo { id, name: c.name.clone(), connected: c.connected, avatar: c.avatar.clone() })
                 .collect(),
         }
     }
@@ -278,7 +279,7 @@ impl Room {
             return Err(RoomError::new("helloFirst", "请先发送 hello"));
         }
         match msg {
-            ClientMsg::Hello { name, token: tok, version } => self.hello(c, name, tok, version)?,
+            ClientMsg::Hello { name, token: tok, version, avatar } => self.hello(c, name, tok, version, avatar)?,
             ClientMsg::TakeSeat { seat } => {
                 let s = self.seats.get(seat as usize).ok_or(RoomError::new("noSuchSeat", "没有这个座位"))?;
                 if s.kind != SeatKind::Human {
@@ -406,10 +407,11 @@ impl Room {
             }
             ClientMsg::Chat { text } => {
                 let from = self.name_of(c);
+                let seat = self.seat_of(c);
                 let text: String = text.chars().take(300).collect();
                 let ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.greeted).map(|(&id, _)| id).collect();
                 for id in ids {
-                    self.send(id, ServerMsg::Chat { from: from.clone(), text: text.clone() });
+                    self.send(id, ServerMsg::Chat { from: from.clone(), seat, text: text.clone() });
                 }
             }
             ClientMsg::Ping { t } => self.send(c, ServerMsg::Pong { t }),
@@ -417,7 +419,7 @@ impl Room {
         Ok(())
     }
 
-    fn hello(&mut self, c: ClientId, name: String, tok: Option<String>, version: u32) -> Result<(), RoomError> {
+    fn hello(&mut self, c: ClientId, name: String, tok: Option<String>, version: u32, avatar: String) -> Result<(), RoomError> {
         if version != PROTOCOL_VERSION {
             return Err(RoomError::with("versionMismatch", format!("协议版本不匹配（主机 {PROTOCOL_VERSION}，客户端 {version}）"), [PROTOCOL_VERSION.to_string(), version.to_string()]));
         }
@@ -466,11 +468,14 @@ impl Room {
         }
         let client = self.clients.entry(c).or_insert(Client {
             name: String::new(),
+            avatar: String::new(),
             token: String::new(),
             connected: true,
             greeted: false,
         });
         client.name = name.clone();
+        // An emoji or two at most.
+        client.avatar = avatar.trim().chars().take(4).collect();
         client.token = token.clone();
         client.greeted = true;
         client.connected = true;
@@ -674,7 +679,7 @@ mod tests {
             self.feed(Input::Connected(c));
             self.feed(Input::Message(
                 c,
-                ClientMsg::Hello { name: name.into(), token: token.map(Into::into), version: PROTOCOL_VERSION },
+                ClientMsg::Hello { name: name.into(), token: token.map(Into::into), version: PROTOCOL_VERSION, avatar: String::new() },
             ));
         }
         /// Run the oldest queued bot job (manual mode).
@@ -851,12 +856,12 @@ mod tests {
         h.feed(Input::Connected(5));
         h.msg(5, ClientMsg::Ping { t: 1.0 });
         assert_eq!(h.codes(5), ["helloFirst"]);
-        h.msg(5, ClientMsg::Hello { name: "x".into(), token: None, version: PROTOCOL_VERSION + 1 });
+        h.msg(5, ClientMsg::Hello { name: "x".into(), token: None, version: PROTOCOL_VERSION + 1, avatar: String::new() });
         assert_eq!(h.last_error(5), ("versionMismatch".into(), vec![PROTOCOL_VERSION.to_string(), (PROTOCOL_VERSION + 1).to_string()]));
         h.msg(5, ClientMsg::Chat { text: "hi".into() });
         assert_eq!(h.codes(5).last().unwrap(), "helloFirst", "a rejected hello does not greet");
 
-        h.msg(5, ClientMsg::Hello { name: "   ".into(), token: None, version: PROTOCOL_VERSION });
+        h.msg(5, ClientMsg::Hello { name: "   ".into(), token: None, version: PROTOCOL_VERSION, avatar: String::new() });
         assert!(!h.welcome(5).1, "not the host");
         h.hello(6, &"长".repeat(40), None);
         let room = h.last_room(6).unwrap();
@@ -1100,7 +1105,7 @@ mod tests {
             .inbox
             .iter()
             .filter_map(|(to, m)| match m {
-                ServerMsg::Chat { from, text } => Some((*to, from.clone(), text.chars().count())),
+                ServerMsg::Chat { from, text, .. } => Some((*to, from.clone(), text.chars().count())),
                 _ => None,
             })
             .collect();
@@ -1403,7 +1408,7 @@ mod tests {
         h.hello(3, "第三", None);
         h.msg(3, ClientMsg::TakeSeat { seat: 2 });
         let (token, _) = h.welcome(2);
-        h.msg(3, ClientMsg::Hello { name: "第三".into(), token: Some(token), version: PROTOCOL_VERSION });
+        h.msg(3, ClientMsg::Hello { name: "第三".into(), token: Some(token), version: PROTOCOL_VERSION, avatar: String::new() });
         let seats: Vec<_> = h.room.seats.iter().map(|s| s.occupant).collect();
         assert_eq!(seats, [Some(1), Some(3), None, None]);
         assert_eq!(h.room.seats[2].name, "");
@@ -1431,7 +1436,7 @@ mod tests {
         assert_eq!(h.room.seat_of(3), Some(1), "seat taken over through an empty token");
         assert_eq!(h.room.seat_of(4), None);
         // The waiting connection can still join normally.
-        h.msg(2, ClientMsg::Hello { name: "丙".into(), token: None, version: PROTOCOL_VERSION });
+        h.msg(2, ClientMsg::Hello { name: "丙".into(), token: None, version: PROTOCOL_VERSION, avatar: String::new() });
         assert!(!h.welcome(2).1);
     }
 
@@ -1563,7 +1568,7 @@ mod tests {
                 }
                 5..=9 => {
                     let tok = if rng.gen_bool(0.5) { Some(sims[rng.gen_range(0..sims.len())].1.clone()) } else { None };
-                    h.msg(id, ClientMsg::Hello { name: "re".into(), token: tok, version: PROTOCOL_VERSION });
+                    h.msg(id, ClientMsg::Hello { name: "re".into(), token: tok, version: PROTOCOL_VERSION, avatar: String::new() });
                     if h.inbox.iter().rev().any(|(to, m)| *to == id && matches!(m, ServerMsg::Welcome { .. })) {
                         sims[k].1 = h.welcome(id).0;
                     }

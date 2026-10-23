@@ -167,6 +167,9 @@ pub struct HandResult {
     pub board: Vec<Card>,
     /// Hole cards shown at showdown, with hand names.
     pub shown: Vec<Option<(Vec<Card>, String)>>,
+    /// The five cards each shown hand plays (hole + board).
+    #[serde(default)]
+    pub best: Vec<Option<Vec<Card>>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
@@ -511,6 +514,16 @@ fn finish_hand(state: &mut State) -> Vec<Event> {
                 let p = &state.players[s];
                 (showdown && contenders.contains(&(s as Seat)))
                     .then(|| (p.hole.clone(), eval::category_name_zh(values[s]).to_string()))
+            })
+            .collect(),
+        best: (0..n)
+            .map(|s| {
+                let p = &state.players[s];
+                (showdown && contenders.contains(&(s as Seat))).then(|| {
+                    let mut seven = p.hole.clone();
+                    seven.extend_from_slice(&state.board);
+                    eval::best_five(&seven)
+                })
             })
             .collect(),
     };

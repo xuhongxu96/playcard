@@ -60,6 +60,9 @@ export async function step(page: Page, holdem: 'call' | 'shove' = 'call'): Promi
     await page.locator('.hand-card:not(.disabled)').last().dispatchEvent('pointerdown').catch(() => {})
     return tap(page, /^(进贡|还贡)$/)
   }
+  // 斗地主 bidding: always bid the most, else pass.
+  if (await tap(page, '3 分')) return true
+  if (await tap(page, '不叫')) return true
   if (await tap(page, '提示')) {
     if (!(await tap(page, '出牌'))) await tap(page, '不出')
     return true

@@ -9,6 +9,7 @@ import type { Card as CardCode } from '../generated/Card'
 
 const FANS: Record<string, CardCode[]> = {
   guandan: ['2H', 'LJ', 'BJ', 'AS'],
+  doudizhu: ['LJ', 'BJ', '2S', '2H'],
   zhengshangyou: ['3S', '3H', '3D', '3C'],
   'texas-holdem': ['AS', 'KS', 'QS', 'JS', 'TS'],
 }
@@ -18,11 +19,15 @@ export function Home({
   onSettings,
   onHost,
   onReplay,
+  onRules,
+  onStats,
 }: {
   onJoin: () => void
   onSettings: () => void
   onHost: () => void
   onReplay: (r: SavedReplay) => void
+  onRules: () => void
+  onStats: () => void
 }) {
   const t = useT()
   const startLocal = useSession((s) => s.startLocal)
@@ -31,7 +36,7 @@ export function Home({
 
   const play = (game: string) => {
     startLocal()
-    const players = game === 'texas-holdem' ? 6 : 4
+    const players = game === 'texas-holdem' ? 6 : game === 'doudizhu' ? 3 : 4
     send({ type: 'configure', game, options: null, players })
   }
 
@@ -48,12 +53,28 @@ export function Home({
               </div>
             </div>
           </div>
-          <button className="btn ghost" onClick={onSettings}>
-            ⚙ {t('设置')}
-          </button>
+          <div className="row" style={{ gap: 4 }}>
+            <button className="btn ghost" onClick={onRules}>
+              📖 {t('规则')}
+            </button>
+            <button className="btn ghost" onClick={onStats}>
+              📊 {t('战绩')}
+            </button>
+            <button className="btn ghost" onClick={onSettings}>
+              ⚙ {t('设置')}
+            </button>
+          </div>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 16, marginTop: 12 }}>
+        {recent.length === 0 && (
+          <div className="panel row wrap" style={{ padding: '12px 16px', gap: 10, justifyContent: 'space-between' }}>
+            <span>👋 {t('第一次玩？先看看规则，或者打开练习模式，让 AI 在你出牌时给建议。')}</span>
+            <button className="btn small primary" onClick={onRules}>
+              {t('看规则')}
+            </button>
+          </div>
+        )}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 16, marginTop: 12 }}>
           {Object.entries(GAME_BLURB).map(([id, g], i) => (
             <motion.button
               key={id}

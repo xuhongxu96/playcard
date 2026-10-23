@@ -13,6 +13,8 @@ export const COMBO_NAME: Record<ComboKind, string> = {
   tripleStraight: '飞机',
   planeWithSingles: '飞机带单',
   planeWithPairs: '飞机带对',
+  fourWithTwoSingles: '四带二',
+  fourWithTwoPairs: '四带两对',
   bomb: '炸弹',
   straightFlush: '同花顺',
   jokerBomb: '王炸',
@@ -32,6 +34,7 @@ export const PLACE_NAME = ['上游', '二游', '三游', '末游', '五游', '�
 
 export const GAME_BLURB: Record<string, { title: string; tagline: string; players: string; accent: string }> = {
   guandan: { title: '掼蛋', tagline: '两副牌 · 对家组队 · 逢人配', players: '4 人', accent: '#ff8787' },
+  doudizhu: { title: '斗地主', tagline: '叫分抢地主 · 两位农民联手', players: '3 人', accent: '#ffa94d' },
   zhengshangyou: { title: '争上游', tagline: '各自为战 · 先出完者为上游', players: '2–6 人', accent: '#ffd43b' },
   'texas-holdem': { title: '德州扑克', tagline: '无限注 · 锦标赛 / 现金局', players: '2–9 人', accent: '#74c0fc' },
 }

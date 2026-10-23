@@ -10,6 +10,7 @@ pub fn plugins() -> &'static [Box<dyn GamePlugin>] {
     PLUGINS.get_or_init(|| {
         vec![
             Box::new(Plugin::<pc_game_guandan::GuanDan>::default()),
+            Box::new(Plugin::<pc_game_doudizhu::DouDiZhu>::default()),
             Box::new(Plugin::<pc_game_zhengshangyou::ZhengShangYou>::default()),
             Box::new(Plugin::<pc_game_holdem::Holdem>::default()),
         ]
@@ -34,7 +35,7 @@ mod tests {
     #[test]
     fn registry() {
         let ids: Vec<String> = catalog().into_iter().map(|m| m.id).collect();
-        assert_eq!(ids, ["guandan", "zhengshangyou", "texas-holdem"]);
+        assert_eq!(ids, ["guandan", "doudizhu", "zhengshangyou", "texas-holdem"]);
         for id in &ids {
             assert_eq!(&plugin(id).unwrap().meta().id, id);
         }
@@ -46,7 +47,7 @@ mod tests {
     fn short_options(id: &str) -> Value {
         match id {
             "guandan" => json!({"startLevel": 14}),
-            "zhengshangyou" => json!({"rounds": 1}),
+            "zhengshangyou" | "doudizhu" => json!({"rounds": 1}),
             _ => json!({"mode": "cash", "maxHands": 4}),
         }
     }
@@ -65,7 +66,7 @@ mod tests {
             p.new_session(&Value::Null, players, &mut rng).unwrap();
             p.new_session(&json!({}), players, &mut rng).unwrap();
             assert!(matches!(p.new_session(&json!(7), players, &mut rng), Err(RuleError::BadInput(_))), "{id}");
-            assert!(matches!(p.new_session(&json!({"decks": "two", "startLevel": "x", "mode": 3}), players, &mut rng), Err(RuleError::BadInput(_))), "{id}");
+            assert!(matches!(p.new_session(&json!({"decks": "two", "startLevel": "x", "mode": 3, "rounds": "x"}), players, &mut rng), Err(RuleError::BadInput(_))), "{id}");
             assert!(matches!(p.new_session(&Value::Null, meta.max_players as usize + 1, &mut rng), Err(RuleError::BadInput(_))), "{id}");
             assert!(matches!(p.new_session(&Value::Null, meta.min_players as usize - 1, &mut rng), Err(RuleError::BadInput(_))), "{id}");
             assert!(p.restore(&json!({"nope": 1})).is_err());

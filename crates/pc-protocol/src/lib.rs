@@ -52,6 +52,8 @@ pub struct ClientInfo {
     pub id: ClientId,
     pub name: String,
     pub connected: bool,
+    #[serde(default)]
+    pub avatar: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, TS)]
@@ -59,7 +61,14 @@ pub struct ClientInfo {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum ClientMsg {
     /// First message. `token` resumes an earlier session after a disconnect.
-    Hello { name: String, token: Option<String>, version: u32 },
+    Hello {
+        name: String,
+        token: Option<String>,
+        version: u32,
+        /// Avatar (an emoji) shown to other players.
+        #[serde(default)]
+        avatar: String,
+    },
     TakeSeat { seat: Seat },
     LeaveSeat,
     /// Host only: choose the game, its options and the number of seats.
@@ -87,7 +96,8 @@ pub enum ServerMsg {
     QueryResult { id: u32, result: Result<Value, RuleError> },
     /// `code` is stable for translation (with `args`); `message` is a Chinese fallback.
     Error { code: String, message: String, args: Vec<String> },
-    Chat { from: String, text: String },
+    /// `seat` is the sender's seat (for showing emotes at their place).
+    Chat { from: String, seat: Option<Seat>, text: String },
     Pong { t: f64 },
 }
 
@@ -179,15 +189,15 @@ mod tests {
             ],
             started: false,
             host: 1,
-            clients: vec![ClientInfo { id: 1, name: "a".into(), connected: true }],
+            clients: vec![ClientInfo { id: 1, name: "a".into(), connected: true, avatar: "🐼".into() }],
         }
     }
 
     #[test]
     fn client_messages_roundtrip() {
         let cases = [
-            (ClientMsg::Hello { name: "张三".into(), token: Some("t".into()), version: PROTOCOL_VERSION }, "hello"),
-            (ClientMsg::Hello { name: "x".into(), token: None, version: 0 }, "hello"),
+            (ClientMsg::Hello { name: "张三".into(), token: Some("t".into()), version: PROTOCOL_VERSION, avatar: String::new() }, "hello"),
+            (ClientMsg::Hello { name: "x".into(), token: None, version: 0, avatar: String::new() }, "hello"),
             (ClientMsg::TakeSeat { seat: 3 }, "takeSeat"),
             (ClientMsg::LeaveSeat, "leaveSeat"),
             (ClientMsg::Configure { game: "texas-holdem".into(), options: Value::Null, players: 6 }, "configure"),
@@ -241,7 +251,7 @@ mod tests {
             (ServerMsg::QueryResult { id: 2, result: Err(RuleError::Illegal("no".into())) }, "queryResult"),
             (ServerMsg::QueryResult { id: 3, result: Err(RuleError::NotYourTurn) }, "queryResult"),
             (ServerMsg::Error { code: "seatEmpty".into(), message: "座位 2".into(), args: vec!["2".into()] }, "error"),
-            (ServerMsg::Chat { from: "a".into(), text: "b".into() }, "chat"),
+            (ServerMsg::Chat { from: "a".into(), seat: Some(1), text: "b".into() }, "chat"),
             (ServerMsg::Pong { t: 0.25 }, "pong"),
         ];
         for (msg, tag) in &cases {

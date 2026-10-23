@@ -1,0 +1,15 @@
+[package]
+name = "pc-game-doudizhu"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "斗地主 (Dou Di Zhu)"
+
+[dependencies]
+pc-core.workspace = true
+pc-climbing.workspace = true
+pc-game-zhengshangyou.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+ts-rs.workspace = true

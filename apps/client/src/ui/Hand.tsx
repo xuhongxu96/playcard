@@ -16,11 +16,13 @@ export interface HandProps {
   single?: boolean
   /** Cards to briefly highlight (e.g. just received in 进贡 / 还贡). */
   glow?: CardCode[]
+  /** Changes on every new deal: the cards fly in one after another. */
+  dealt?: number
 }
 
 const MIN_STEP = 24
 
-export function Hand({ cards, selected, onChange, disabled, level, single, glow }: HandProps) {
+export function Hand({ cards, selected, onChange, disabled, level, single, glow, dealt = 0 }: HandProps) {
   const ref = useRef<HTMLDivElement>(null)
   const probe = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(800)
@@ -41,6 +43,8 @@ export function Hand({ cards, selected, onChange, disabled, level, single, glow 
   }, [])
 
   const n = cards.length
+  // Stable keys (code + occurrence) so re-sorting slides cards instead of re-mounting them.
+  const keys = cards.map((c, i) => `${c}#${cards.slice(0, i).filter((x) => x === c).length}`)
   const fresh = glow?.length ? indicesOf(cards, glow) : null
   const oneRowStep = n > 1 ? (width - cardW) / (n - 1) : 0
   const rows = n > 14 && oneRowStep < MIN_STEP ? 2 : 1
@@ -99,13 +103,13 @@ export function Hand({ cards, selected, onChange, disabled, level, single, glow 
         const lv = level?.(c)
         return (
           <motion.div
-            key={`${c}-${i}`}
+            key={`${dealt}-${keys[i]}`}
             data-idx={i}
             className={`hand-card ${sel ? 'selected' : ''} ${disabled?.has(i) ? 'disabled' : ''} ${fresh?.has(i) ? 'fresh' : ''}`}
             style={{ zIndex: i + 1 }}
-            initial={false}
-            animate={{ x: offset + col * step, y: row * cardW * 0.78 + (sel ? -18 : 0) }}
-            transition={{ type: 'spring', stiffness: 520, damping: 38 }}
+            initial={dealt ? { x: width / 2 - cardW / 2, y: -260, opacity: 0, rotate: -20 } : false}
+            animate={{ x: offset + col * step, y: row * cardW * 0.78 + (sel ? -18 : 0), opacity: 1, rotate: 0 }}
+            transition={{ type: 'spring', stiffness: 520, damping: 38, delay: dealt ? i * 0.03 : 0 }}
             onPointerDown={(e) => {
               e.preventDefault()
               // Touch implicitly captures the pointer; release it so swipes reach other cards.

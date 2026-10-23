@@ -18,7 +18,7 @@ export function room(game: string, players: number): RoomInfo {
     seats: Array.from({ length: players }, (_, i) => ({ kind: { type: 'human' }, occupant: i === 0 ? 1 : null, name: `P${i}`, connected: true })),
     started: true,
     host: 1,
-    clients: [{ id: 1, name: 'P0', connected: true }],
+    clients: [{ id: 1, name: 'P0', connected: true, avatar: '' }],
   }
 }
 

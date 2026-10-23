@@ -4,26 +4,19 @@ import { useEffect, useMemo, useState } from 'react'
 import type { Card as CardCode } from '../generated/Card'
 import type { Combo } from '../generated/Combo'
 import type { GameUpdate } from '../generated/GameUpdate'
-import type { HoldemAction } from '../generated/HoldemAction'
 import type { RoomInfo } from '../generated/RoomInfo'
 import { useT } from '../engine/i18n'
 import type { SavedReplay } from '../engine/replays'
 import { botSuggest, catalog, createReplayer, type Frame } from '../engine/wasm'
-import { ClimbingTable, comboName } from '../games/ClimbingTable'
-import { actionLabel, HoldemTable } from '../games/HoldemTable'
+import { ClimbingTable } from '../games/ClimbingTable'
+import { actionText } from '../games/shared'
+import { setAgreement } from '../engine/stats'
+import { HoldemTable } from '../games/HoldemTable'
 import { GAME_BLURB } from '../games/labels'
 
 type T = ReturnType<typeof useT>
 
-function describe(t: T, game: string, a: unknown): string {
-  const x = a as { type: string; combo?: Combo; card?: CardCode }
-  if (game === 'texas-holdem') return actionLabel(t, a as HoldemAction, (a as { to?: number }).to ?? 0)
-  if (x.type === 'play' && x.combo) return `${comboName(t, game, x.combo)} ${x.combo.cards.join(' ')}`
-  if (x.type === 'pass') return t('不出')
-  if (x.type === 'tribute') return `${t('进贡')} ${x.card}`
-  if (x.type === 'return') return `${t('还贡')} ${x.card}`
-  return t('继续')
-}
+const describe = (t: T, game: string, a: unknown) => actionText(t, game, a)
 
 function samePlay(a: unknown, b: unknown): boolean {
   const x = a as { type: string; combo?: Combo }
@@ -56,6 +49,30 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
   const [viewer, setViewer] = useState<number>(saved.seat ?? 0)
   const [playing, setPlaying] = useState(false)
   const [suggestion, setSuggestion] = useState<unknown | null>(null)
+  // 分析本局: compare every decision of mine with the Master AI, a few per tick.
+  const [analysis, setAnalysis] = useState<{ done: number; total: number; same: number } | null>(null)
+  const analyze = () => {
+    const mine: number[] = []
+    for (let p = 0; p < replayer.len; p++) if (replayer.frame(p, viewer).next?.seat === viewer) mine.push(p)
+    let i = 0
+    let same = 0
+    setAnalysis({ done: 0, total: mine.length, same: 0 })
+    const step = () => {
+      const end = Math.min(mine.length, i + 2)
+      for (; i < end; i++) {
+        const f = replayer.frame(mine[i], viewer)
+        try {
+          if (samePlay(botSuggest(game, f.view, viewer, 'master'), f.next!.action)) same++
+        } catch {
+          /* skip undecidable positions */
+        }
+      }
+      setAnalysis({ done: i, total: mine.length, same })
+      if (i < mine.length) setTimeout(step, 0)
+      else if (mine.length) setAgreement(saved.id, same / mine.length)
+    }
+    setTimeout(step, 0)
+  }
   const frame: Frame = useMemo(() => replayer.frame(pos, viewer), [replayer, pos, viewer])
 
   useEffect(() => {
@@ -181,6 +198,17 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
         <span className="muted" style={{ fontSize: 13 }}>
           {pos}/{replayer.len}
         </span>
+        {analysis ? (
+          <span className="chip">
+            {analysis.done < analysis.total
+              ? t('分析中 {d}/{n}…', { d: analysis.done, n: analysis.total })
+              : t('与大师一致 {p}（{s}/{n}）', { p: `${Math.round((analysis.same / Math.max(1, analysis.total)) * 100)}%`, s: analysis.same, n: analysis.total })}
+          </span>
+        ) : (
+          <button className="btn small" onClick={analyze} disabled={saved.seat === null}>
+            {t('分析本局')}
+          </button>
+        )}
         <select value={viewer} onChange={(e) => setViewer(Number(e.target.value))} style={{ minHeight: 34, padding: '4px 8px' }}>
           {saved.names.map((n, i) => (
             <option key={i} value={i}>

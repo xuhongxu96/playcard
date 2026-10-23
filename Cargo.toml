@@ -22,6 +22,7 @@ pc-ai = { path = "crates/pc-ai" }
 pc-game-zhengshangyou = { path = "crates/pc-game-zhengshangyou" }
 pc-game-guandan = { path = "crates/pc-game-guandan" }
 pc-game-holdem = { path = "crates/pc-game-holdem" }
+pc-game-doudizhu = { path = "crates/pc-game-doudizhu" }
 pc-games = { path = "crates/pc-games" }
 pc-protocol = { path = "crates/pc-protocol" }
 pc-room = { path = "crates/pc-room" }

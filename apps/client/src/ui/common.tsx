@@ -67,13 +67,13 @@ export function Toggle({ value, onChange, label }: { value: boolean; onChange: (
 
 const AVATAR_COLORS = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#d6336c', '#5c7cfa', '#66a80f']
 
-export function Avatar({ name, seat, turn, ring }: { name: string; seat: number; turn?: boolean; ring?: string }) {
+export function Avatar({ name, seat, turn, ring, emoji }: { name: string; seat: number; turn?: boolean; ring?: string; emoji?: string }) {
   // Bots show their level (简/普/困/大); language models show 智.
-  const initial = name.startsWith('AI·') ? name[3] : name.startsWith('大模型') ? '智' : [...(name || '?')][0]
+  const initial = emoji ? emoji : name.startsWith('AI·') ? name[3] : name.startsWith('大模型') ? '智' : [...(name || '?')][0]
   return (
     <div
       className={`avatar ${turn ? 'turn' : ''}`}
-      style={{ background: AVATAR_COLORS[seat % AVATAR_COLORS.length], borderColor: ring ?? undefined }}
+      style={{ background: AVATAR_COLORS[seat % AVATAR_COLORS.length], borderColor: ring ?? undefined, fontSize: emoji ? 26 : undefined }}
     >
       {initial}
     </div>

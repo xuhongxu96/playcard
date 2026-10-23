@@ -2412,6 +2412,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pc-game-doudizhu"
+version = "0.1.0"
+dependencies = [
+ "pc-climbing",
+ "pc-core",
+ "pc-game-zhengshangyou",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "ts-rs",
+]
+
+[[package]]
 name = "pc-game-guandan"
 version = "0.1.0"
 dependencies = [
@@ -2451,6 +2464,7 @@ name = "pc-games"
 version = "0.1.0"
 dependencies = [
  "pc-core",
+ "pc-game-doudizhu",
  "pc-game-guandan",
  "pc-game-holdem",
  "pc-game-zhengshangyou",

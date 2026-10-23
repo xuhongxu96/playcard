@@ -14,25 +14,61 @@ function inGame(): boolean {
   return s.mode !== null && Boolean(s.room?.started) && s.update !== null
 }
 
-function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.08, delay = 0) {
-  if (!useSettings.getState().sound || !inGame()) return
+/** The running audio context, or null (sound off, not in a game, suspended). */
+function audio(): AudioContext | null {
+  if (!useSettings.getState().sound || !inGame()) return null
   try {
     ctx ??= new AudioContext()
     if (ctx.state !== 'running') {
       // Ask to resume for next time, but don't queue this sound.
       void ctx.resume().catch(() => {})
-      return
+      return null
     }
-    const t = ctx.currentTime + delay
-    const o = ctx.createOscillator()
-    const g = ctx.createGain()
+    return ctx
+  } catch {
+    return null
+  }
+}
+
+function tone(freq: number, dur: number, type: OscillatorType = 'sine', gain = 0.08, delay = 0) {
+  const c = audio()
+  if (!c) return
+  try {
+    const t = c.currentTime + delay
+    const o = c.createOscillator()
+    const g = c.createGain()
     o.type = type
     o.frequency.setValueAtTime(freq, t)
     g.gain.setValueAtTime(gain, t)
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-    o.connect(g).connect(ctx.destination)
+    o.connect(g).connect(c.destination)
     o.start(t)
     o.stop(t + dur)
+  } catch {
+    /* audio unavailable */
+  }
+}
+
+/** A short burst of filtered noise: card flicks and slaps. */
+function noise(dur: number, freq: number, gain: number, delay = 0, q = 0.8) {
+  const c = audio()
+  if (!c || typeof c.createBuffer !== 'function') return
+  try {
+    const t = c.currentTime + delay
+    const len = Math.max(1, Math.floor(c.sampleRate * dur))
+    const buf = c.createBuffer(1, len, c.sampleRate)
+    const data = buf.getChannelData(0)
+    for (let i = 0; i < len; i++) data[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 2
+    const src = c.createBufferSource()
+    src.buffer = buf
+    const filter = c.createBiquadFilter()
+    filter.type = 'bandpass'
+    filter.frequency.setValueAtTime(freq, t)
+    filter.Q.setValueAtTime(q, t)
+    const g = c.createGain()
+    g.gain.setValueAtTime(gain, t)
+    src.connect(filter).connect(g).connect(c.destination)
+    src.start(t)
   } catch {
     /* audio unavailable */
   }
@@ -53,13 +89,27 @@ useSession.subscribe((s, prev) => {
 })
 
 export const sfx = {
-  play: () => tone(520, 0.09, 'triangle'),
-  pass: () => tone(260, 0.12, 'sine', 0.05),
-  bomb: () => {
-    tone(90, 0.5, 'sawtooth', 0.12)
-    tone(60, 0.6, 'square', 0.06, 0.05)
+  /** A card slapped on the table. */
+  play: () => {
+    noise(0.06, 2400, 0.5)
+    tone(180, 0.05, 'sine', 0.05)
   },
-  turn: () => tone(880, 0.08, 'sine', 0.05),
-  win: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.18, 'triangle', 0.07, i * 0.11)),
-  chip: () => tone(1400, 0.05, 'square', 0.03),
+  pass: () => noise(0.04, 900, 0.15),
+  bomb: () => {
+    noise(0.5, 120, 0.9, 0, 0.5)
+    tone(70, 0.6, 'sine', 0.18)
+    tone(48, 0.7, 'triangle', 0.1, 0.04)
+  },
+  turn: () => tone(880, 0.08, 'sine', 0.04),
+  win: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.2, 'triangle', 0.07, i * 0.11)),
+  /** Two chips clicking together. */
+  chip: () => {
+    tone(2600, 0.04, 'sine', 0.05)
+    tone(3400, 0.05, 'sine', 0.035, 0.03)
+    noise(0.03, 5000, 0.12, 0.01)
+  },
+  /** A riffle of cards being dealt. */
+  deal: () => {
+    for (let i = 0; i < 10; i++) noise(0.03, 3000 + (i % 3) * 400, 0.25, i * 0.045)
+  },
 }
