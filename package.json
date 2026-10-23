@@ -1,0 +1,11 @@
+{
+  "name": "playcard",
+  "private": true,
+  "scripts": {
+    "wasm": "wasm-pack build crates/pc-wasm --target web --release --out-dir ../../apps/client/src/wasm/pkg --out-name pc_wasm",
+    "types": "rm -rf target/ts-bindings && cargo test export_bindings --quiet && rm -rf apps/client/src/generated && cp -r target/ts-bindings apps/client/src/generated && sed -i 's/bigint/number/g' apps/client/src/generated/*.ts apps/client/src/generated/*/*.ts",
+    "dev": "pnpm --filter client dev",
+    "build": "pnpm wasm && pnpm --filter client build",
+    "tauri": "pnpm --filter client tauri"
+  }
+}

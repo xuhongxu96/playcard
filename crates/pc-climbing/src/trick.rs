@@ -1,0 +1,158 @@
+//! The trick-taking turn loop shared by climbing games: play or pass, the
+//! trick ends when everyone else passes, finished players drop out, and the
+//! lead passes on (to the partner under 掼蛋's 接风 rule).
+
+use pc_core::{contains_all, illegal, remove_cards, Card, RuleError, Seat};
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+use crate::combo::{Combo, ComboRules};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "type", content = "combo", rename_all = "camelCase")]
+pub enum TableAct {
+    Play(Combo),
+    Pass,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum TrickEvent {
+    Played { seat: Seat, combo: Combo },
+    Passed { seat: Seat },
+    /// `seat` won the trick; `leader` leads the next one.
+    TrickWon { seat: Seat, leader: Seat },
+    Finished { seat: Seat, place: u8 },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TrickPlay {
+    pub hands: Vec<Vec<Card>>,
+    pub turn: Seat,
+    pub last: Option<(Seat, Combo)>,
+    pub passes: u8,
+    pub finished: Vec<Seat>,
+    /// Latest act of each seat in the current trick (for display).
+    pub table: Vec<Option<TableAct>>,
+    /// Every card played so far this deal.
+    pub played: Vec<Card>,
+    /// 接风: when a finished player's last play wins the trick, their partner leads.
+    pub partner_takes_lead: bool,
+}
+
+impl TrickPlay {
+    pub fn new(mut hands: Vec<Vec<Card>>, leader: Seat, partner_takes_lead: bool) -> TrickPlay {
+        for h in &mut hands {
+            h.sort();
+        }
+        let n = hands.len();
+        TrickPlay {
+            hands,
+            turn: leader,
+            last: None,
+            passes: 0,
+            finished: Vec::new(),
+            table: vec![None; n],
+            played: Vec::new(),
+            partner_takes_lead,
+        }
+    }
+
+    pub fn players(&self) -> usize {
+        self.hands.len()
+    }
+
+    pub fn is_active(&self, s: Seat) -> bool {
+        !self.finished.contains(&s)
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.players() - self.finished.len()
+    }
+
+    pub fn partner(&self, s: Seat) -> Seat {
+        let n = self.players() as Seat;
+        (s + n / 2) % n
+    }
+
+    /// Next active seat strictly after `from`, wrapping around.
+    pub fn next_active(&self, from: Seat) -> Option<Seat> {
+        let n = self.players() as Seat;
+        (1..=n).map(|d| (from + d) % n).find(|&s| self.is_active(s))
+    }
+
+    /// Whether `seat` is leading (free to play any combo).
+    pub fn is_lead(&self) -> bool {
+        self.last.is_none()
+    }
+
+    fn check_turn(&self, seat: Seat) -> Result<(), RuleError> {
+        if seat != self.turn || !self.is_active(seat) {
+            return Err(RuleError::NotYourTurn);
+        }
+        Ok(())
+    }
+
+    pub fn play(&mut self, seat: Seat, combo: &Combo, rules: &impl ComboRules) -> Result<Vec<TrickEvent>, RuleError> {
+        self.check_turn(seat)?;
+        if combo.cards.is_empty() {
+            return Err(illegal("empty play"));
+        }
+        if !contains_all(&self.hands[seat as usize], &combo.cards) {
+            return Err(illegal("cards not in hand"));
+        }
+        if !rules.classify(&combo.cards).iter().any(|c| c.same_play(combo)) {
+            return Err(illegal("cards do not form the declared combo"));
+        }
+        if let Some((_, top)) = &self.last {
+            if !rules.beats(combo, top) {
+                return Err(illegal("does not beat the current play"));
+            }
+        }
+        remove_cards(&mut self.hands[seat as usize], &combo.cards);
+        self.played.extend_from_slice(&combo.cards);
+        self.table[seat as usize] = Some(TableAct::Play(combo.clone()));
+        self.last = Some((seat, combo.clone()));
+        self.passes = 0;
+        let mut events = vec![TrickEvent::Played { seat, combo: combo.clone() }];
+        if self.hands[seat as usize].is_empty() {
+            self.finished.push(seat);
+            events.push(TrickEvent::Finished { seat, place: self.finished.len() as u8 });
+        }
+        if let Some(next) = self.next_active(seat) {
+            self.turn = next;
+        }
+        Ok(events)
+    }
+
+    pub fn pass(&mut self, seat: Seat) -> Result<Vec<TrickEvent>, RuleError> {
+        self.check_turn(seat)?;
+        let Some((top_seat, _)) = &self.last else {
+            return Err(illegal("cannot pass when leading"));
+        };
+        let top_seat = *top_seat;
+        self.table[seat as usize] = Some(TableAct::Pass);
+        self.passes += 1;
+        let mut events = vec![TrickEvent::Passed { seat }];
+        let needed = if self.is_active(top_seat) { self.active_count() - 1 } else { self.active_count() };
+        if self.passes as usize >= needed {
+            let leader = if self.is_active(top_seat) {
+                top_seat
+            } else if self.partner_takes_lead && self.is_active(self.partner(top_seat)) {
+                self.partner(top_seat)
+            } else {
+                self.next_active(top_seat).unwrap_or(top_seat)
+            };
+            self.last = None;
+            self.passes = 0;
+            self.table.iter_mut().for_each(|t| *t = None);
+            self.turn = leader;
+            events.push(TrickEvent::TrickWon { seat: top_seat, leader });
+        } else if let Some(next) = self.next_active(seat) {
+            self.turn = next;
+        }
+        Ok(events)
+    }
+}

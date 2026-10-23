@@ -1,0 +1,133 @@
+import { AnimatePresence, motion } from 'framer-motion'
+import type { ReactNode } from 'react'
+import { useSession } from '../engine/store'
+
+export function Seg<T extends string | number>({
+  value,
+  options,
+  onChange,
+  disabled,
+}: {
+  value: T
+  options: Array<{ value: T; label: ReactNode }>
+  onChange: (v: T) => void
+  disabled?: boolean
+}) {
+  return (
+    <div className="seg" role="radiogroup">
+      {options.map((o) => (
+        <button
+          key={String(o.value)}
+          className={o.value === value ? 'on' : ''}
+          disabled={disabled}
+          onClick={() => onChange(o.value)}
+          role="radio"
+          aria-checked={o.value === value}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+export function Toggle({ value, onChange, label }: { value: boolean; onChange: (v: boolean) => void; label: ReactNode }) {
+  return (
+    <label className="row" style={{ cursor: 'pointer', minHeight: 40 }}>
+      <span
+        onClick={() => onChange(!value)}
+        style={{
+          width: 44,
+          height: 26,
+          borderRadius: 13,
+          background: value ? 'var(--accent)' : 'rgba(255,255,255,0.18)',
+          position: 'relative',
+          transition: 'background .15s',
+          flex: 'none',
+        }}
+      >
+        <span
+          style={{
+            position: 'absolute',
+            top: 3,
+            left: value ? 21 : 3,
+            width: 20,
+            height: 20,
+            borderRadius: 10,
+            background: '#fff',
+            transition: 'left .15s',
+          }}
+        />
+      </span>
+      <span onClick={() => onChange(!value)}>{label}</span>
+    </label>
+  )
+}
+
+const AVATAR_COLORS = ['#e8590c', '#1c7ed6', '#2f9e44', '#ae3ec9', '#f08c00', '#0c8599', '#d6336c', '#5c7cfa', '#66a80f']
+
+export function Avatar({ name, seat, turn, ring }: { name: string; seat: number; turn?: boolean; ring?: string }) {
+  // Bots show their level (简/普/困/大); language models show 智.
+  const initial = name.startsWith('AI·') ? name[3] : name.startsWith('大模型') ? '智' : [...(name || '?')][0]
+  return (
+    <div
+      className={`avatar ${turn ? 'turn' : ''}`}
+      style={{ background: AVATAR_COLORS[seat % AVATAR_COLORS.length], borderColor: ring ?? undefined }}
+    >
+      {initial}
+    </div>
+  )
+}
+
+export function Toasts() {
+  const toasts = useSession((s) => s.toasts)
+  return (
+    <div className="toast-stack">
+      <AnimatePresence>
+        {toasts.map((t) => (
+          <motion.div
+            key={t.id}
+            className={`toast ${t.kind}`}
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0 }}
+          >
+            {t.text}
+          </motion.div>
+        ))}
+      </AnimatePresence>
+    </div>
+  )
+}
+
+export function Modal({ children, onClose }: { children: ReactNode; onClose?: () => void }) {
+  return (
+    <motion.div className="overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} onClick={onClose}>
+      <motion.div
+        className="modal panel"
+        initial={{ scale: 0.94, y: 12 }}
+        animate={{ scale: 1, y: 0 }}
+        transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        {children}
+      </motion.div>
+    </motion.div>
+  )
+}
+
+export function Field({ label, children, hint }: { label: ReactNode; children: ReactNode; hint?: ReactNode }) {
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <div style={{ fontSize: 13, fontWeight: 600 }} className="muted">
+        {label}
+      </div>
+      {children}
+      {hint && (
+        <div className="muted" style={{ fontSize: 12 }}>
+          {hint}
+        </div>
+      )}
+    </div>
+  )
+}

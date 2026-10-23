@@ -1,0 +1,26 @@
+[package]
+name = "pc-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native LAN host: WebSocket server, mDNS discovery, static web client, tokio room driver"
+
+[dependencies]
+pc-core.workspace = true
+pc-games.workspace = true
+pc-protocol.workspace = true
+pc-room.workspace = true
+pc-llm.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+thiserror.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["fs", "cors"] }
+futures-util = "0.3"
+mdns-sd = "0.13"
+if-addrs = "0.13"
+
+[dev-dependencies]
+tokio-tungstenite = "0.26"

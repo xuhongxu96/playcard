@@ -1,0 +1,13 @@
+[package]
+name = "tauri-plugin-multicast"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Holds an Android Wi-Fi multicast lock so mDNS room discovery works"
+links = "tauri-plugin-multicast"
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[build-dependencies]
+tauri-plugin = { version = "2", features = ["build"] }

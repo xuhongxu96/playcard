@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = ["crates/*", "apps/client/src-tauri", "apps/client/src-tauri/plugins/multicast"]
+default-members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = { version = "0.8", default-features = false, features = ["std", "std_rng"] }
+rand_chacha = "0.3"
+thiserror = "1"
+smallvec = { version = "1", features = ["serde"] }
+ts-rs = { version = "10", features = ["serde-json-impl"] }
+pc-core = { path = "crates/pc-core" }
+pc-climbing = { path = "crates/pc-climbing" }
+pc-ai = { path = "crates/pc-ai" }
+pc-game-zhengshangyou = { path = "crates/pc-game-zhengshangyou" }
+pc-game-guandan = { path = "crates/pc-game-guandan" }
+pc-game-holdem = { path = "crates/pc-game-holdem" }
+pc-games = { path = "crates/pc-games" }
+pc-protocol = { path = "crates/pc-protocol" }
+pc-room = { path = "crates/pc-room" }
+pc-net = { path = "crates/pc-net" }
+pc-llm = { path = "crates/pc-llm" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 2

@@ -1,0 +1,14 @@
+[package]
+name = "pc-climbing"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared machinery for climbing (shedding) card games: combos, tricks, hand planning"
+
+[dependencies]
+pc-core.workspace = true
+pc-ai.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+ts-rs.workspace = true

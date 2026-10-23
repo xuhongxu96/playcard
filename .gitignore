@@ -1,0 +1,7 @@
+target/
+node_modules/
+dist/
+.DS_Store
+apps/client/src/wasm/pkg/
+apps/client/src-tauri/gen/
+apps/client/src-tauri/plugins/multicast/android/.tauri/

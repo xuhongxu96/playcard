@@ -1,0 +1,5 @@
+[env]
+# ts-rs writes bindings here during `cargo test`; `pnpm types` copies them into
+# the client (converting 64-bit ints to `number`), so plain test runs never
+# touch apps/client/src/generated.
+TS_RS_EXPORT_DIR = { value = "target/ts-bindings", relative = true }

@@ -1,0 +1,12 @@
+[package]
+name = "pc-protocol"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PlayCard wire protocol between clients and a room host"
+
+[dependencies]
+pc-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ts-rs.workspace = true

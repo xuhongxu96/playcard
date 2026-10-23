@@ -1,0 +1,14 @@
+[package]
+name = "pc-game-guandan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "掼蛋 (Guan Dan)"
+
+[dependencies]
+pc-core.workspace = true
+pc-climbing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rand.workspace = true
+ts-rs.workspace = true

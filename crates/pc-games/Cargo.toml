@@ -1,0 +1,13 @@
+[package]
+name = "pc-games"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Registry of all PlayCard games"
+
+[dependencies]
+pc-core.workspace = true
+pc-game-zhengshangyou.workspace = true
+pc-game-guandan.workspace = true
+pc-game-holdem.workspace = true
+serde_json.workspace = true

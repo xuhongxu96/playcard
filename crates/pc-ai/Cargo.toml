@@ -1,0 +1,10 @@
+[package]
+name = "pc-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Game-agnostic search AI (ISMCTS) for PlayCard games"
+
+[dependencies]
+pc-core.workspace = true
+rand.workspace = true
