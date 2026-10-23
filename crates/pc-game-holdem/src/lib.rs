@@ -549,7 +549,9 @@ impl Game for Holdem {
         if !(2..=9).contains(&players) {
             return Err(RuleError::BadInput("德州扑克 needs 2–9 players".into()));
         }
-        if opts.big_blind <= 0 || opts.small_blind <= 0 || opts.starting_stack <= opts.big_blind {
+        // A small blind above the big blind would leave the small blind "owing"
+        // a negative call, which minted chips.
+        if opts.big_blind <= 0 || opts.small_blind <= 0 || opts.small_blind > opts.big_blind || opts.starting_stack <= opts.big_blind {
             return Err(RuleError::BadInput("invalid blinds / stack".into()));
         }
         let player = Player {
@@ -632,7 +634,7 @@ impl Game for Holdem {
 
     fn apply(state: &mut State, seat: Seat, action: &Action, rng: &mut Rng) -> Result<Vec<Event>, RuleError> {
         if let (Phase::HandOver { ready }, Action::Next) = (&mut state.phase, action) {
-            ready[seat as usize] = true;
+            *ready.get_mut(seat as usize).ok_or(RuleError::NotYourTurn)? = true;
             if ready.iter().all(|&r| r) {
                 return Ok(start_hand(state, rng));
             }
@@ -750,7 +752,8 @@ impl Game for Holdem {
     }
 
     fn llm_context(view: &View, seat: Seat) -> Option<LlmContext> {
-        let legal = view.legal.as_ref()?;
+        // `legal` belongs to the viewer; another seat's context can't be built from it.
+        let legal = view.legal.as_ref().filter(|_| view.me == Some(seat))?;
         let mut options = vec![];
         if legal.can_check {
             options.push(LlmOption { label: "过牌 check".into(), action: json!(Action::Check) });
@@ -964,5 +967,525 @@ mod fuzz {
                 assert!(steps < 20_000, "seed {seed}: no progress");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod fuzz_probe {
+    use super::fuzz::random_action;
+    use super::*;
+    use pc_core::rng_from_seed;
+
+    /// Bots and LLM options on any seat's view never panic; for the actor they are legal.
+    fn probe(state: &State, seat: Seat, step: usize, rng: &mut Rng) {
+        let view = Holdem::view(state, Some(seat));
+        let acting = Holdem::to_act(state).contains(&seat);
+        if let Some(ctx) = Holdem::llm_context(&view, seat) {
+            assert!(acting && state.phase == Phase::Betting);
+            for o in &ctx.options {
+                let a: Action = serde_json::from_value(o.action.clone()).unwrap();
+                Holdem::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("llm option {}: {e}", o.label));
+            }
+        }
+        // Another seat's context / decision from this view: nothing, not a panic.
+        let other = (seat + 1) % state.players.len() as Seat;
+        assert!(Holdem::llm_context(&view, other).is_none());
+        assert_eq!(Holdem::bot(Level::Easy).decide(&view, other, rng), Action::Next);
+        let mut levels = vec![Level::Easy, Level::Normal];
+        if step.is_multiple_of(30) {
+            levels.push(Level::Hard);
+        }
+        if step.is_multiple_of(150) {
+            levels.push(Level::Master);
+        }
+        for level in levels {
+            let a = Holdem::bot(level).decide(&view, seat, rng);
+            if acting {
+                Holdem::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("{level:?} bot {a:?}: {e}"));
+            }
+        }
+    }
+
+    fn check_views(state: &State) {
+        let shown = state.last_result.as_ref().filter(|_| state.phase != Phase::Betting).map(|r| r.shown.clone());
+        for viewer in (0..state.players.len() as Seat).map(Some).chain([None]) {
+            let v = Holdem::view(state, viewer);
+            assert_eq!(v.pot, state.players.iter().map(|p| p.committed).sum::<Chips>());
+            assert_eq!(v.pot(), v.pot);
+            for (s, p) in v.players.iter().enumerate() {
+                let revealed = shown.as_ref().is_some_and(|sh| sh[s].is_some());
+                if viewer == Some(s as Seat) || revealed {
+                    assert_eq!(p.hole, state.players[s].hole);
+                } else {
+                    assert!(p.hole.is_empty(), "seat {s}'s hole cards leak to {viewer:?}");
+                }
+            }
+            match viewer {
+                Some(s) => assert_eq!(v.legal, state.legal(s)),
+                None => assert!(v.legal.is_none()),
+            }
+        }
+    }
+
+    #[test]
+    fn random_play_with_probes() {
+        for seed in 0..40u64 {
+            let mut rng = rng_from_seed(1000 + seed);
+            let players = 2 + (seed as usize % 8);
+            let big = [2, 20, 50][seed as usize % 3];
+            let opts = Options {
+                mode: if seed % 3 == 0 { Mode::Cash } else { Mode::Tournament },
+                starting_stack: [big + 1, 150, 1000][seed as usize % 3],
+                small_blind: (big / 2).max(1),
+                big_blind: big,
+                // Antes up to (and beyond) a whole stack.
+                ante: [0, 5, 400][(seed / 3) as usize % 3],
+                max_hands: 15,
+                blind_up_every: [0, 1, 4][seed as usize % 3],
+            };
+            let total = opts.starting_stack * players as Chips;
+            let mut state = Holdem::setup(&opts, players, &mut rng).unwrap();
+            let mut steps = 0;
+            while Holdem::outcome(&state).is_none() {
+                if steps % 4 == 0 {
+                    check_views(&state);
+                }
+                let actors = Holdem::to_act(&state);
+                assert!(!actors.is_empty(), "seed {seed}: stuck in {:?}", state.phase);
+                for seat in actors {
+                    if steps % 5 == 0 {
+                        probe(&state, seat, steps, &mut rng);
+                    }
+                    let view = Holdem::view(&state, Some(seat));
+                    if state.phase == Phase::Betting {
+                        let before = serde_json::to_value(&state).unwrap();
+                        let other = (seat + 1) % players as Seat;
+                        assert_eq!(Holdem::apply(&mut state, other, &Action::Fold, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+                        assert!(Holdem::apply(&mut state, seat, &Action::Next, &mut rng).is_err());
+                        let l = state.legal(seat).unwrap();
+                        assert!(Holdem::apply(&mut state, seat, &Action::Raise { to: l.max_raise_to + 1 }, &mut rng).is_err());
+                        if l.can_check {
+                            assert!(Holdem::apply(&mut state, seat, &Action::Call, &mut rng).is_err());
+                        } else {
+                            assert!(Holdem::apply(&mut state, seat, &Action::Check, &mut rng).is_err());
+                        }
+                        assert_eq!(serde_json::to_value(&state).unwrap(), before, "rejected actions leave no trace");
+                    } else {
+                        assert_eq!(Holdem::apply(&mut state, 200, &Action::Next, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+                    }
+                    let action = random_action(&view, &mut rng);
+                    Holdem::apply(&mut state, seat, &action, &mut rng)
+                        .unwrap_or_else(|e| panic!("seed {seed}: legal action {action:?} rejected: {e}"));
+                }
+                let chips: Chips = state.players.iter().map(|p| p.stack + p.committed).sum();
+                if state.phase == Phase::Betting {
+                    assert_eq!(chips, total, "seed {seed}: chips conserved");
+                    let l = state.turn.and_then(|t| state.legal(t));
+                    if let Some(l) = l {
+                        assert!(l.to_call >= 0 && l.max_raise_to >= l.to_call);
+                        assert!(l.min_raise_to.is_none_or(|m| m <= l.max_raise_to && m > state.current_bet));
+                    }
+                } else {
+                    let stacks: Chips = state.players.iter().map(|p| p.stack).sum();
+                    assert_eq!(stacks, total, "seed {seed}: pots fully paid out");
+                    let r = state.last_result.as_ref().unwrap();
+                    assert_eq!(r.net.iter().sum::<Chips>(), 0);
+                    if r.shown.iter().any(Option::is_some) {
+                        assert_eq!(r.board.len(), 5, "showdowns use a full board");
+                    }
+                }
+                steps += 1;
+                assert!(steps < 20_000, "seed {seed}: no progress");
+            }
+            let out = Holdem::outcome(&state).unwrap();
+            assert_eq!(out.scores.iter().sum::<Chips>(), 0);
+            if opts.mode == Mode::Cash {
+                assert!(state.hand_no <= opts.max_hands);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use pc_core::{cards, rng_from_seed};
+
+    fn cash(players: usize, seed: u64) -> (State, Rng) {
+        let mut rng = rng_from_seed(seed);
+        let s = Holdem::setup(&Options { mode: Mode::Cash, ..Options::default() }, players, &mut rng).unwrap();
+        (s, rng)
+    }
+
+    #[test]
+    fn setup_validation_and_meta() {
+        let mut rng = rng_from_seed(0);
+        let d = Options::default();
+        for p in [0, 1, 10] {
+            assert!(matches!(Holdem::setup(&d, p, &mut rng), Err(RuleError::BadInput(_))));
+        }
+        for o in [
+            Options { big_blind: 0, ..d.clone() },
+            Options { small_blind: 0, ..d.clone() },
+            Options { small_blind: -5, ..d.clone() },
+            Options { small_blind: 50, big_blind: 20, ..d.clone() },
+            Options { starting_stack: 20, ..d.clone() },
+        ] {
+            assert!(matches!(Holdem::setup(&o, 4, &mut rng), Err(RuleError::BadInput(_))), "{o:?}");
+        }
+        assert!(Holdem::setup(&Options { small_blind: 20, big_blind: 20, ..d }, 4, &mut rng).is_ok());
+        let m = Holdem::meta();
+        assert_eq!((m.id.as_str(), m.min_players, m.max_players), ("texas-holdem", 2, 9));
+        let stats = PlayerStats::default();
+        assert_eq!((stats.vpip_rate(), stats.pfr_rate(), stats.aggression()), (0.5, 0.2, 1.0));
+        let stats = PlayerStats { hands: 10, vpip: 5, pfr: 2, aggressive: 3, passive: 1 };
+        assert_eq!((stats.vpip_rate(), stats.pfr_rate(), stats.aggression()), (0.5, 0.2, 2.0));
+    }
+
+    #[test]
+    fn blinds_and_turn_order() {
+        // Heads-up: the button posts the small blind and acts first preflop.
+        let (state, _) = cash(2, 3);
+        let b = state.button as usize;
+        assert_eq!(state.players[b].bet, 10);
+        assert_eq!(state.players[1 - b].bet, 20);
+        assert_eq!(state.turn, Some(state.button));
+        // Three handed: SB left of the button, BB next, UTG = the button acts first.
+        let (state, _) = cash(3, 4);
+        let b = state.button;
+        assert_eq!(state.players[((b + 1) % 3) as usize].bet, 10);
+        assert_eq!(state.players[((b + 2) % 3) as usize].bet, 20);
+        assert_eq!(state.turn, Some(b));
+        let l = state.legal(b).unwrap();
+        assert_eq!(l, Legal { can_check: false, to_call: 20, min_raise_to: Some(40), max_raise_to: 2000 });
+        assert!(state.legal((b + 1) % 3).is_none(), "not their turn");
+        let ev = Holdem::view(&state, Some(b));
+        assert_eq!(ev.legal, Some(l));
+        assert_eq!(Holdem::hands(&state).iter().filter(|h| h.len() == 2).count(), 3);
+    }
+
+    #[test]
+    fn antes_go_to_the_pot_but_not_the_bet() {
+        let mut rng = rng_from_seed(5);
+        let opts = Options { mode: Mode::Cash, ante: 5, ..Options::default() };
+        let state = Holdem::setup(&opts, 4, &mut rng).unwrap();
+        assert_eq!(Holdem::view(&state, None).pot, 4 * 5 + 10 + 20);
+        assert_eq!(state.players.iter().map(|p| p.bet).sum::<Chips>(), 30);
+        // An ante bigger than every stack: everyone is all-in, the board runs out.
+        let opts = Options { mode: Mode::Cash, ante: 5000, ..Options::default() };
+        let state = Holdem::setup(&opts, 3, &mut rng).unwrap();
+        assert!(matches!(state.phase, Phase::HandOver { .. } | Phase::MatchOver));
+        assert_eq!(state.board.len(), 5);
+        assert_eq!(state.players.iter().map(|p| p.stack).sum::<Chips>(), 6000);
+    }
+
+    #[test]
+    fn tournament_blind_steps() {
+        let mut rng = rng_from_seed(6);
+        let opts = Options { blind_up_every: 2, starting_stack: 1_000_000, ..Options::default() };
+        let mut state = Holdem::setup(&opts, 2, &mut rng).unwrap();
+        let mut seen = vec![state.blinds];
+        for _ in 0..30 {
+            // Fold every hand quickly, then everyone presses Next.
+            while let Some(t) = state.turn {
+                Holdem::apply(&mut state, t, &Action::Fold, &mut rng).unwrap();
+            }
+            for s in Holdem::to_act(&state) {
+                Holdem::apply(&mut state, s, &Action::Next, &mut rng).unwrap();
+            }
+            seen.push(state.blinds);
+        }
+        assert_eq!(seen[0], (10, 20));
+        assert_eq!(seen[1], (10, 20));
+        assert_eq!(seen[2], (15, 30));
+        assert_eq!(seen[4], (25, 50));
+        assert_eq!(seen[6], (50, 100));
+        assert_eq!(*seen.last().unwrap(), (1000, 2000), "capped at the last step");
+        // blind_up_every = 0 behaves like 1.
+        let opts = Options { blind_up_every: 0, ..Options::default() };
+        let mut state = Holdem::setup(&opts, 2, &mut rng).unwrap();
+        while let Some(t) = state.turn {
+            Holdem::apply(&mut state, t, &Action::Fold, &mut rng).unwrap();
+        }
+        for s in Holdem::to_act(&state) {
+            Holdem::apply(&mut state, s, &Action::Next, &mut rng).unwrap();
+        }
+        assert_eq!(state.blinds, (15, 30));
+    }
+
+    #[test]
+    fn cash_game_ends_after_max_hands() {
+        let mut rng = rng_from_seed(7);
+        let opts = Options { mode: Mode::Cash, max_hands: 3, ..Options::default() };
+        let mut state = Holdem::setup(&opts, 3, &mut rng).unwrap();
+        while Holdem::outcome(&state).is_none() {
+            for s in Holdem::to_act(&state) {
+                let a = if state.phase == Phase::Betting { Action::Fold } else { Action::Next };
+                Holdem::apply(&mut state, s, &a, &mut rng).unwrap();
+            }
+        }
+        assert_eq!(state.hand_no, 3);
+        assert!(Holdem::to_act(&state).is_empty());
+        let out = Holdem::outcome(&state).unwrap();
+        assert_eq!(out.scores.iter().sum::<Chips>(), 0);
+        assert!(out.summary.contains('3'));
+        assert!(Holdem::apply(&mut state, 0, &Action::Next, &mut rng).is_err());
+        let v = Holdem::view(&state, Some(0));
+        assert_eq!(Holdem::bot(Level::Normal).decide(&v, 0, &mut rng), Action::Next);
+        assert!(Holdem::llm_context(&v, 0).is_none());
+    }
+
+    #[test]
+    fn hand_over_reveals_only_showdown_hands_and_next_is_per_seat() {
+        let (mut state, mut rng) = cash(3, 8);
+        // Everyone checks/calls down: a showdown between all three.
+        while let Some(t) = state.turn {
+            let l = state.legal(t).unwrap();
+            let a = if l.can_check { Action::Check } else { Action::Call };
+            Holdem::apply(&mut state, t, &a, &mut rng).unwrap();
+        }
+        let Phase::HandOver { .. } = state.phase else { panic!("{:?}", state.phase) };
+        let r = state.last_result.clone().unwrap();
+        assert!(r.shown.iter().all(Option::is_some));
+        assert!(r.pots.iter().all(|p| p.hand_name.is_some()));
+        let v = Holdem::view(&state, None);
+        assert!(v.players.iter().all(|p| p.hole.len() == 2), "showdown hands are public");
+        assert_eq!(Holdem::to_act(&state), vec![0, 1, 2]);
+        assert_eq!(Holdem::apply(&mut state, 3, &Action::Next, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        assert!(Holdem::apply(&mut state, 0, &Action::Fold, &mut rng).is_err());
+        assert!(Holdem::apply(&mut state, 0, &Action::Next, &mut rng).unwrap().is_empty());
+        assert_eq!(Holdem::to_act(&state), vec![1, 2]);
+        Holdem::apply(&mut state, 1, &Action::Next, &mut rng).unwrap();
+        let evs = Holdem::apply(&mut state, 2, &Action::Next, &mut rng).unwrap();
+        assert!(matches!(evs[0], Event::HandStart { hand_no: 2, .. }));
+        // New hand: last hand's shown cards are hidden again.
+        let v = Holdem::view(&state, None);
+        assert!(v.players.iter().all(|p| p.hole.is_empty()));
+    }
+
+    #[test]
+    fn fold_win_shows_nothing() {
+        let (mut state, mut rng) = cash(3, 9);
+        let first = state.turn.unwrap();
+        Holdem::apply(&mut state, first, &Action::Fold, &mut rng).unwrap();
+        let second = state.turn.unwrap();
+        let evs = Holdem::apply(&mut state, second, &Action::Fold, &mut rng).unwrap();
+        assert!(evs.iter().any(|e| matches!(e, Event::HandOver { .. })));
+        let r = state.last_result.clone().unwrap();
+        assert!(r.shown.iter().all(Option::is_none));
+        assert!(r.board.is_empty());
+        assert_eq!(r.pots.len(), 1);
+        assert_eq!(r.pots[0].amount, 30);
+        assert_eq!(r.pots[0].hand_name, None);
+        assert_eq!(r.net.iter().sum::<Chips>(), 0);
+    }
+
+    #[test]
+    fn raise_validation() {
+        let (mut state, mut rng) = cash(3, 10);
+        let t = state.turn.unwrap();
+        for to in [20, 25, 39, 2001, 0, -5] {
+            assert!(matches!(Holdem::apply(&mut state, t, &Action::Raise { to }, &mut rng), Err(RuleError::Illegal(_))), "{to}");
+        }
+        assert!(Holdem::apply(&mut state, t, &Action::Check, &mut rng).is_err());
+        Holdem::apply(&mut state, t, &Action::Raise { to: 100 }, &mut rng).unwrap();
+        assert_eq!((state.current_bet, state.min_raise), (100, 80));
+        let t2 = state.turn.unwrap();
+        assert!(Holdem::apply(&mut state, t2, &Action::Raise { to: 150 }, &mut rng).is_err(), "below a full re-raise");
+        Holdem::apply(&mut state, t2, &Action::Raise { to: 180 }, &mut rng).unwrap();
+        // A short stack may go all-in below a full raise.
+        let t3 = state.turn.unwrap();
+        state.players[t3 as usize].stack = 190 - state.players[t3 as usize].bet;
+        let l = state.legal(t3).unwrap();
+        assert_eq!(l.max_raise_to, 190);
+        assert_eq!(l.min_raise_to, Some(190));
+        Holdem::apply(&mut state, t3, &Action::Raise { to: 190 }, &mut rng).unwrap();
+        assert_eq!(state.min_raise, 80, "an incomplete raise does not change the min raise");
+        // Stats: preflop raises count as VPIP + PFR.
+        assert_eq!(state.players[t as usize].stats.pfr, 1);
+        assert_eq!(state.players[t as usize].stats.vpip, 1);
+    }
+
+    #[test]
+    fn all_in_maps_to_call_or_check_when_raising_is_closed() {
+        let (mut state, mut rng) = cash(2, 11);
+        let sb = state.turn.unwrap();
+        let bb = 1 - sb;
+        // The big blind can't cover more than the call: AllIn is a call.
+        state.players[bb as usize].stack = 5;
+        let total: Chips = state.players.iter().map(|p| p.stack + p.committed).sum();
+        Holdem::apply(&mut state, sb, &Action::Raise { to: 100 }, &mut rng).unwrap();
+        let evs = Holdem::apply(&mut state, bb, &Action::AllIn, &mut rng).unwrap();
+        assert!(matches!(&evs[0], Event::Acted { entry } if entry.action == Action::Call));
+        assert!(state.players[bb as usize].all_in);
+        // Nobody can act any more: the board runs out to showdown.
+        assert_eq!(state.board.len(), 5);
+        assert_eq!(state.players.iter().map(|p| p.stack).sum::<Chips>(), total);
+
+        // AllIn with nothing to call and nobody left to raise against is a check.
+        let (mut state, mut rng) = cash(2, 12);
+        let sb = state.turn.unwrap();
+        let bb = 1 - sb;
+        state.players[sb as usize].stack = 10; // SB calls all-in for the remaining 10
+        Holdem::apply(&mut state, sb, &Action::Call, &mut rng).unwrap();
+        assert!(state.players[sb as usize].all_in);
+        let l = state.legal(bb).unwrap();
+        assert!(l.can_check);
+        assert!(l.min_raise_to.is_none(), "no one left to face a raise");
+        let evs = Holdem::apply(&mut state, bb, &Action::AllIn, &mut rng).unwrap();
+        assert!(matches!(&evs[0], Event::Acted { entry } if entry.action == Action::Check));
+        assert!(Holdem::apply(&mut state.clone(), bb, &Action::Call, &mut rng).is_err());
+    }
+
+    #[test]
+    fn side_pot_carry_and_odd_chips() {
+        let (mut state, _) = cash(3, 13);
+        // Seat 2 folded after putting in the most: its extra goes to the top pot's winner.
+        state.board = cards("2C 7D 9H JS KD");
+        for (s, (committed, hole, folded)) in [(100, "AS AD", false), (100, "QS QD", false), (300, "3C 4D", true)].into_iter().enumerate() {
+            let p = &mut state.players[s];
+            p.committed = committed;
+            p.stack = 1000;
+            p.hole = cards(hole);
+            p.folded = folded;
+            p.bet = 0;
+        }
+        state.start_stacks = vec![1100, 1100, 1300];
+        finish_hand(&mut state);
+        let r = state.last_result.clone().unwrap();
+        assert_eq!(r.pots.len(), 1);
+        assert_eq!(r.pots[0].amount, 500);
+        assert_eq!(state.players[0].stack, 1500);
+        assert!(r.shown[2].is_none(), "folded hands are not shown");
+
+        // A split pot with an odd chip: the first winner left of the button gets it.
+        let (mut state, _) = cash(3, 14);
+        state.button = 0;
+        state.board = cards("AS KD QH JC TS");
+        for s in 0..3 {
+            let p = &mut state.players[s];
+            p.committed = [51, 51, 1][s];
+            p.stack = 0;
+            p.hole = cards(["2C 3D", "2D 3C", "4H 5H"][s]);
+            p.folded = s == 2;
+        }
+        state.start_stacks = vec![51, 51, 1];
+        finish_hand(&mut state);
+        let r = state.last_result.clone().unwrap();
+        assert_eq!(r.pots.len(), 1, "same winners merge into one pot");
+        assert_eq!(r.pots[0].amount, 103);
+        assert_eq!(r.pots[0].winners, vec![1, 0]);
+        assert_eq!((state.players[1].stack, state.players[0].stack), (52, 51));
+        assert!(state.players[2].busted);
+        assert_eq!(state.phase, Phase::HandOver { ready: vec![false, false, true] });
+    }
+
+    #[test]
+    fn showdown_fills_the_board_and_last_player_standing_ends_tournament() {
+        let (mut state, _) = cash(2, 15);
+        state.opts.mode = Mode::Tournament;
+        state.board.clear();
+        for s in 0..2 {
+            state.players[s].committed = 2000;
+            state.players[s].stack = 0;
+        }
+        state.players[0].hole = cards("AS AD");
+        state.players[1].hole = cards("2C 7D");
+        state.deck = build_deck(1, false).into_iter().filter(|c| !cards("AS AD 2C 7D 2S 2H 7S 7H").contains(c)).collect();
+        finish_hand(&mut state);
+        assert_eq!(state.board.len(), 5);
+        assert_eq!(state.street, Street::Showdown);
+        assert_eq!(state.phase, Phase::MatchOver);
+        let out = Holdem::outcome(&state).unwrap();
+        assert_eq!(out.ranking[0], 0);
+        assert_eq!(out.scores, vec![2000, -2000]);
+    }
+
+    #[test]
+    fn settle_with_one_player_left_and_busted_button() {
+        // advance_if_settled with a single player in the hand awards the pot.
+        let (mut state, _) = cash(3, 16);
+        state.turn = None;
+        state.players[0].folded = true;
+        state.players[1].folded = true;
+        let evs = advance_if_settled(&mut state);
+        assert!(matches!(evs[0], Event::HandOver { .. }));
+        // The first hand skips a busted button.
+        let (mut state, mut rng) = cash(3, 17);
+        state.hand_no = 0;
+        state.button = 1;
+        state.players[1].stack = 0;
+        start_hand(&mut state, &mut rng);
+        assert_eq!(state.button, 2);
+        assert!(state.players[1].busted && state.players[1].hole.is_empty());
+    }
+
+    #[test]
+    fn llm_context_options() {
+        let (state, mut rng) = cash(3, 18);
+        let t = state.turn.unwrap();
+        let v = Holdem::view(&state, Some(t));
+        let ctx = Holdem::llm_context(&v, t).unwrap();
+        let labels: Vec<&str> = ctx.options.iter().map(|o| o.label.as_str()).collect();
+        assert!(labels[0].contains("fold") && labels[1].contains("call 20"));
+        assert!(labels.iter().any(|l| l.contains("raise to 40")));
+        assert!(labels.last().unwrap().contains("all-in"));
+        assert!(ctx.situation.contains("盲注 10/20"));
+        for o in &ctx.options {
+            let a: Action = serde_json::from_value(o.action.clone()).unwrap();
+            Holdem::apply(&mut state.clone(), t, &a, &mut rng).unwrap();
+        }
+        // Spectator / other seats: no context, no decision.
+        assert!(Holdem::llm_context(&Holdem::view(&state, None), t).is_none());
+        assert!(Holdem::llm_context(&v, 200).is_none());
+        assert_eq!(Holdem::bot(Level::Hard).decide(&v, 200, &mut rng), Action::Next);
+        assert_eq!(Holdem::bot(Level::Hard).decide(&Holdem::view(&state, None), t, &mut rng), Action::Next);
+        // Big blind option: check is offered instead of fold/call.
+        let (mut state, mut rng) = cash(2, 19);
+        let sb = state.turn.unwrap();
+        Holdem::apply(&mut state, sb, &Action::Call, &mut rng).unwrap();
+        let bb = state.turn.unwrap();
+        let mut v = Holdem::view(&state, Some(bb));
+        v.players[sb as usize].folded = true; // describe a folded / all-in opponent
+        let ctx = Holdem::llm_context(&v, bb).unwrap();
+        assert!(ctx.options[0].label.contains("check"));
+        assert!(ctx.situation.contains("已弃牌"));
+        v.players[sb as usize].folded = false;
+        v.players[sb as usize].all_in = true;
+        assert!(Holdem::llm_context(&v, bb).unwrap().situation.contains("全下"));
+    }
+
+    #[test]
+    fn bots_sometimes_bluff_raise_instead_of_folding() {
+        // Heads-up on the flop, facing a pot-sized bet with nothing.
+        let (mut state, _) = cash(2, 21);
+        let sb = state.turn.unwrap();
+        Holdem::apply(&mut state, sb, &Action::Call, &mut rng_from_seed(0)).unwrap();
+        Holdem::apply(&mut state, 1 - sb, &Action::Check, &mut rng_from_seed(0)).unwrap();
+        assert_eq!(state.street, Street::Flop);
+        let first = state.turn.unwrap();
+        Holdem::apply(&mut state, first, &Action::Raise { to: 400 }, &mut rng_from_seed(0)).unwrap();
+        let me = state.turn.unwrap();
+        state.players[me as usize].hole = cards("2C 7D");
+        state.board = cards("AS KS QH");
+        let v = Holdem::view(&state, Some(me));
+        let (mut folds, mut raises) = (0, 0);
+        for seed in 0..120 {
+            match Holdem::bot(Level::Master).decide(&v, me, &mut rng_from_seed(seed)) {
+                Action::Fold => folds += 1,
+                Action::Raise { .. } | Action::AllIn => raises += 1,
+                _ => {}
+            }
+        }
+        assert!(folds > raises && raises > 0, "{folds} folds, {raises} bluffs");
+    }
+
+    #[test]
+    fn equity_without_opponents_is_one() {
+        let (state, mut rng) = cash(2, 20);
+        let t = state.turn.unwrap();
+        let mut v = Holdem::view(&state, Some(t));
+        v.players[(1 - t) as usize].folded = true;
+        assert_eq!(bot::PokerBot::new(Level::Normal).equity(&v, t, &mut rng), 1.0);
     }
 }

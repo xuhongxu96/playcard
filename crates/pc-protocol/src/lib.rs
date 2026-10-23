@@ -136,3 +136,136 @@ impl ServerMsg {
         ServerMsg::Error { code: "other".into(), message: message.into(), args: vec![] }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pc_core::{Level, Outcome, RuleError};
+    use serde_json::json;
+
+    /// Serialize, parse back, serialize again: the JSON must be identical and
+    /// carry the expected `type` tag.
+    fn roundtrip<T: Serialize + serde::de::DeserializeOwned>(msg: &T, tag: &str) -> Value {
+        let v = serde_json::to_value(msg).unwrap();
+        assert_eq!(v["type"], tag, "{v}");
+        let text = serde_json::to_string(msg).unwrap();
+        let back: T = serde_json::from_str(&text).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(), v);
+        v
+    }
+
+    fn room() -> RoomInfo {
+        RoomInfo {
+            name: "房间".into(),
+            game: GameMeta {
+                id: "guandan".into(),
+                name_zh: "掼蛋".into(),
+                name_en: "Guan Dan".into(),
+                min_players: 4,
+                max_players: 4,
+                default_players: 4,
+                teams: true,
+            },
+            options: json!({"startLevel": 2}),
+            seats: vec![
+                SeatInfo { kind: SeatKind::Human, occupant: Some(1), name: "a".into(), connected: true },
+                SeatInfo { kind: SeatKind::Bot { level: Level::Master }, occupant: None, name: String::new(), connected: true },
+                SeatInfo {
+                    kind: SeatKind::Llm { profile: "claude".into(), fallback: Level::Easy },
+                    occupant: None,
+                    name: String::new(),
+                    connected: false,
+                },
+            ],
+            started: false,
+            host: 1,
+            clients: vec![ClientInfo { id: 1, name: "a".into(), connected: true }],
+        }
+    }
+
+    #[test]
+    fn client_messages_roundtrip() {
+        let cases = [
+            (ClientMsg::Hello { name: "张三".into(), token: Some("t".into()), version: PROTOCOL_VERSION }, "hello"),
+            (ClientMsg::Hello { name: "x".into(), token: None, version: 0 }, "hello"),
+            (ClientMsg::TakeSeat { seat: 3 }, "takeSeat"),
+            (ClientMsg::LeaveSeat, "leaveSeat"),
+            (ClientMsg::Configure { game: "texas-holdem".into(), options: Value::Null, players: 6 }, "configure"),
+            (ClientMsg::SetSeat { seat: 1, kind: SeatKind::Bot { level: Level::Hard } }, "setSeat"),
+            (ClientMsg::SetSeat { seat: 1, kind: SeatKind::Llm { profile: "p".into(), fallback: Level::Normal } }, "setSeat"),
+            (ClientMsg::SetSeat { seat: 1, kind: SeatKind::Human }, "setSeat"),
+            (ClientMsg::Start, "start"),
+            (ClientMsg::Stop, "stop"),
+            (ClientMsg::Action { action: json!({"type": "play", "cards": ["3H"]}) }, "action"),
+            (ClientMsg::Query { id: 7, query: json!({"type": "hints"}) }, "query"),
+            (ClientMsg::Chat { text: "你好".into() }, "chat"),
+            (ClientMsg::Ping { t: 12.5 }, "ping"),
+        ];
+        for (msg, tag) in &cases {
+            roundtrip(msg, tag);
+        }
+        // The exact shapes the web client sends.
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"setSeat","seat":2,"kind":{"type":"llm","profile":"c","fallback":"master"}}"#).unwrap();
+        assert!(matches!(m, ClientMsg::SetSeat { seat: 2, kind: SeatKind::Llm { fallback: Level::Master, .. } }));
+        let m: ClientMsg = serde_json::from_str(r#"{"type":"hello","name":"a","token":null,"version":1}"#).unwrap();
+        assert!(matches!(m, ClientMsg::Hello { token: None, version: 1, .. }));
+        assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"explode"}"#).is_err());
+        assert!(serde_json::from_str::<ClientMsg>(r#"{"type":"takeSeat"}"#).is_err());
+    }
+
+    #[test]
+    fn server_messages_roundtrip() {
+        let replay = ReplayData {
+            game: "zhengshangyou".into(),
+            options: json!({"rounds": 1}),
+            players: 3,
+            seed: u64::MAX.to_string(),
+            actions: vec![ReplayStep { seat: 2, action: json!({"type": "pass"}) }],
+        };
+        let update = GameUpdate {
+            seq: 9,
+            game: "zhengshangyou".into(),
+            seat: Some(1),
+            view: json!({"hand": []}),
+            events: vec![json!({"type": "deal"})],
+            to_act: vec![0, 2],
+            outcome: Some(Outcome { scores: vec![1, -1, 0], ranking: vec![0, 2, 1], summary: "s".into() }),
+            actor: Some(2),
+            replay: Some(replay.clone()),
+        };
+        let cases = [
+            (ServerMsg::Welcome { client: 3, token: "abc".into(), host: true, version: PROTOCOL_VERSION }, "welcome"),
+            (ServerMsg::Room { room: room() }, "room"),
+            (ServerMsg::Game(update), "game"),
+            (ServerMsg::QueryResult { id: 1, result: Ok(json!([1, 2])) }, "queryResult"),
+            (ServerMsg::QueryResult { id: 2, result: Err(RuleError::Illegal("no".into())) }, "queryResult"),
+            (ServerMsg::QueryResult { id: 3, result: Err(RuleError::NotYourTurn) }, "queryResult"),
+            (ServerMsg::Error { code: "seatEmpty".into(), message: "座位 2".into(), args: vec!["2".into()] }, "error"),
+            (ServerMsg::Chat { from: "a".into(), text: "b".into() }, "chat"),
+            (ServerMsg::Pong { t: 0.25 }, "pong"),
+        ];
+        for (msg, tag) in &cases {
+            roundtrip(msg, tag);
+        }
+        // Game updates are flattened into the tagged object (newtype variant).
+        let v = roundtrip(&cases[2].0, "game");
+        assert_eq!(v["seq"], 9);
+        assert_eq!(v["toAct"], json!([0, 2]));
+        assert_eq!(v["replay"]["seed"], "18446744073709551615", "u64 seed travels as a string");
+        let v = roundtrip(&cases[1].0, "room");
+        assert_eq!(v["room"]["seats"][1]["kind"], json!({"type": "bot", "level": "master"}));
+        assert_eq!(v["room"]["game"]["nameZh"], "掼蛋");
+        let back: RoomInfo = serde_json::from_value(v["room"].clone()).unwrap();
+        assert_eq!(back, room());
+        let back: ReplayData = serde_json::from_value(serde_json::to_value(&replay).unwrap()).unwrap();
+        assert_eq!(back, replay);
+    }
+
+    #[test]
+    fn error_helper_uses_the_generic_code() {
+        let ServerMsg::Error { code, message, args } = ServerMsg::error("出错了") else { panic!() };
+        assert_eq!((code.as_str(), message.as_str(), args.len()), ("other", "出错了", 0));
+        let ServerMsg::Error { message, .. } = ServerMsg::error(String::from("x")) else { panic!() };
+        assert_eq!(message, "x");
+    }
+}

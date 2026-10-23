@@ -135,4 +135,50 @@ mod tests {
         assert_eq!(r.frame(None)["step"], 3);
         assert_eq!(r.frame(None)["hands"].as_array().unwrap().len(), 3);
     }
+
+    fn data(actions: Vec<pc_protocol::ReplayStep>) -> ReplayData {
+        ReplayData { game: "zhengshangyou".into(), options: json!({"rounds": 1}), players: 3, seed: "7".into(), actions }
+    }
+
+    #[test]
+    fn bad_replays_are_errors_not_panics() {
+        let err = |d: ReplayData| Replayer::new(d).err().expect("should fail");
+        assert!(matches!(err(ReplayData { game: "nope".into(), ..data(vec![]) }), RuleError::BadInput(m) if m == "unknown game"));
+        assert!(matches!(err(ReplayData { seed: "-1".into(), ..data(vec![]) }), RuleError::BadInput(_)));
+        assert!(matches!(err(ReplayData { seed: "18446744073709551616".into(), ..data(vec![]) }), RuleError::BadInput(_)));
+        assert!(err(ReplayData { players: 9, ..data(vec![]) }) != RuleError::NotYourTurn);
+        assert!(err(ReplayData { options: json!("x"), ..data(vec![]) }) != RuleError::NotYourTurn);
+        // A log with a move the game rejects (tampered or from another version).
+        let bogus = pc_protocol::ReplayStep { seat: 0, action: json!({"type": "fly"}) };
+        err(data(vec![bogus]));
+    }
+
+    #[test]
+    fn empty_replay_and_seeking_bounds() {
+        let mut r = Replayer::new(data(vec![])).unwrap();
+        assert!(r.is_empty());
+        assert_eq!(r.len(), 0);
+        assert_eq!(r.markers(), [0]);
+        r.seek(10).unwrap();
+        let f = r.frame(Some(1));
+        assert_eq!(f["step"], 0);
+        assert!(f["next"].is_null());
+        assert_eq!(f["view"]["me"], 1);
+        assert_eq!(f["hands"].as_array().unwrap().len(), 3, "replays show every hand");
+
+        // One real move: seek forward, back and past the end.
+        let plugin = pc_games::plugin("zhengshangyou").unwrap();
+        let mut rng = rng_from_seed(7);
+        let s = plugin.new_session(&json!({"rounds": 1}), 3, &mut rng).unwrap();
+        let seat = s.to_act()[0];
+        let action = plugin.bot_decide(&s.view(Some(seat)), seat, pc_core::Level::Easy, &mut rng).unwrap();
+        let mut r = Replayer::new(data(vec![pc_protocol::ReplayStep { seat, action: action.clone() }])).unwrap();
+        assert!(!r.is_empty());
+        assert_eq!(r.frame(None)["next"], json!({"seat": seat, "action": action}));
+        r.seek(5).unwrap();
+        assert_eq!(r.frame(None)["step"], 1);
+        assert!(r.frame(None)["next"].is_null());
+        r.seek(0).unwrap();
+        assert_eq!(r.frame(None)["step"], 0);
+    }
 }

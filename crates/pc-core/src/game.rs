@@ -232,3 +232,243 @@ impl<G: Game> GamePlugin for Plugin<G> {
         Ok(G::llm_context(&from_json(view)?, seat))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{cards, Card};
+
+    /// A tiny game: each seat in turn adds 1..=3 to a counter; reaching the
+    /// target wins. Seat 0's view hides seat 1's secret card.
+    struct Race;
+
+    #[derive(Clone, Default, Serialize, Deserialize)]
+    #[serde(default)]
+    struct Opts {
+        target: u32,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    struct St {
+        target: u32,
+        count: u32,
+        turn: Seat,
+        players: u8,
+        winner: Option<Seat>,
+        secrets: Vec<Card>,
+    }
+
+    #[derive(Clone, Serialize, Deserialize)]
+    struct Vw {
+        count: u32,
+        turn: Seat,
+        secret: Option<Card>,
+    }
+
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(tag = "type", rename_all = "camelCase")]
+    enum Act {
+        Add { n: u32 },
+    }
+
+    struct AddOne;
+    impl Bot<Race> for AddOne {
+        fn decide(&mut self, _: &Vw, _: Seat, _: &mut Rng) -> Act {
+            Act::Add { n: 1 }
+        }
+    }
+
+    impl Game for Race {
+        type Options = Opts;
+        type State = St;
+        type View = Vw;
+        type Action = Act;
+        type Event = u32;
+
+        fn meta() -> GameMeta {
+            GameMeta {
+                id: "race".into(),
+                name_zh: "赛跑".into(),
+                name_en: "Race".into(),
+                min_players: 2,
+                max_players: 2,
+                default_players: 2,
+                teams: false,
+            }
+        }
+        fn setup(opts: &Opts, players: usize, _: &mut Rng) -> Result<St, RuleError> {
+            if players != 2 {
+                return Err(RuleError::BadInput("two players".into()));
+            }
+            let target = if opts.target == 0 { 5 } else { opts.target };
+            Ok(St { target, count: 0, turn: 0, players: 2, winner: None, secrets: cards("AS KD") })
+        }
+        fn to_act(s: &St) -> Vec<Seat> {
+            if s.winner.is_some() {
+                vec![]
+            } else {
+                vec![s.turn]
+            }
+        }
+        fn view(s: &St, viewer: Option<Seat>) -> Vw {
+            Vw { count: s.count, turn: s.turn, secret: viewer.map(|v| s.secrets[v as usize]) }
+        }
+        fn apply(s: &mut St, seat: Seat, a: &Act, _: &mut Rng) -> Result<Vec<u32>, RuleError> {
+            if s.winner.is_some() || seat != s.turn {
+                return Err(RuleError::NotYourTurn);
+            }
+            let Act::Add { n } = *a;
+            if !(1..=3).contains(&n) {
+                return Err(illegal("add 1..=3"));
+            }
+            s.count += n;
+            if s.count >= s.target {
+                s.winner = Some(seat);
+            }
+            s.turn = (s.turn + 1) % s.players;
+            Ok(vec![s.count])
+        }
+        fn outcome(s: &St) -> Option<Outcome> {
+            let w = s.winner?;
+            Some(Outcome {
+                scores: (0..2).map(|p| if p == w { 1 } else { -1 }).collect(),
+                ranking: vec![w, 1 - w],
+                summary: "done".into(),
+            })
+        }
+        fn bot(_: Level) -> Box<dyn Bot<Self>> {
+            Box::new(AddOne)
+        }
+    }
+
+    /// Uses the trait's default `query` / `hands` / `llm_context`.
+    struct Bare;
+    impl Game for Bare {
+        type Options = Opts;
+        type State = St;
+        type View = Vw;
+        type Action = Act;
+        type Event = u32;
+        fn meta() -> GameMeta {
+            Race::meta()
+        }
+        fn setup(o: &Opts, p: usize, r: &mut Rng) -> Result<St, RuleError> {
+            Race::setup(o, p, r)
+        }
+        fn to_act(s: &St) -> Vec<Seat> {
+            Race::to_act(s)
+        }
+        fn view(s: &St, v: Option<Seat>) -> Vw {
+            Race::view(s, v)
+        }
+        fn apply(s: &mut St, seat: Seat, a: &Act, r: &mut Rng) -> Result<Vec<u32>, RuleError> {
+            Race::apply(s, seat, a, r)
+        }
+        fn outcome(s: &St) -> Option<Outcome> {
+            Race::outcome(s)
+        }
+        fn bot(_: Level) -> Box<dyn Bot<Self>> {
+            struct B;
+            impl Bot<Bare> for B {
+                fn decide(&mut self, _: &Vw, _: Seat, _: &mut Rng) -> Act {
+                    Act::Add { n: 3 }
+                }
+            }
+            Box::new(B)
+        }
+    }
+
+    #[test]
+    fn plugin_and_session_round_trip() {
+        let plugin = Plugin::<Race>::default();
+        let mut rng = rng_from_seed(1);
+        assert_eq!(plugin.meta().id, "race");
+        assert_eq!(plugin.default_options(), serde_json::json!({"target": 0}));
+        // Null options → defaults; explicit options are honoured; bad ones are BadInput.
+        let s = plugin.new_session(&Value::Null, 2, &mut rng).unwrap();
+        assert_eq!(s.snapshot()["target"], 5);
+        let mut s = plugin.new_session(&serde_json::json!({"target": 3}), 2, &mut rng).unwrap();
+        assert_eq!(s.snapshot()["target"], 3);
+        assert!(matches!(plugin.new_session(&serde_json::json!({"target": "x"}), 2, &mut rng), Err(RuleError::BadInput(_))));
+        assert!(matches!(plugin.new_session(&serde_json::json!("opts"), 2, &mut rng), Err(RuleError::BadInput(_))));
+        assert!(matches!(plugin.new_session(&Value::Null, 3, &mut rng), Err(RuleError::BadInput(_))), "setup errors pass through");
+        assert_eq!(s.game_id(), "race");
+        assert_eq!(s.to_act(), vec![0]);
+        assert!(s.hands().is_empty(), "default hands()");
+        // Views hide the other seat's secret.
+        assert_eq!(s.view(Some(0))["secret"], "AS");
+        assert_eq!(s.view(Some(1))["secret"], "KD");
+        assert_eq!(s.view(None)["secret"], Value::Null);
+        // Apply: bad JSON, wrong seat, illegal action, then a legal one.
+        assert!(matches!(s.apply(0, &serde_json::json!({"type": "jump"}), &mut rng), Err(RuleError::BadInput(_))));
+        assert!(matches!(s.apply(0, &Value::Null, &mut rng), Err(RuleError::BadInput(_))));
+        assert_eq!(s.apply(1, &serde_json::json!({"type": "add", "n": 1}), &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        assert!(matches!(s.apply(0, &serde_json::json!({"type": "add", "n": 9}), &mut rng), Err(RuleError::Illegal(_))));
+        assert_eq!(s.apply(0, &serde_json::json!({"type": "add", "n": 2}), &mut rng).unwrap(), vec![serde_json::json!(2)]);
+        assert!(s.outcome().is_none());
+        // Snapshot / restore continues the same match.
+        let snap = s.snapshot();
+        let mut r = plugin.restore(&snap).unwrap();
+        assert_eq!(r.to_act(), vec![1]);
+        assert!(matches!(plugin.restore(&serde_json::json!({"count": 1})), Err(RuleError::BadInput(_))));
+        // Bots through the erased interface.
+        let a = plugin.bot_decide(&r.view(Some(1)), 1, Level::Hard, &mut rng).unwrap();
+        assert_eq!(a, serde_json::json!({"type": "add", "n": 1}));
+        assert!(matches!(plugin.bot_decide(&serde_json::json!(5), 1, Level::Easy, &mut rng), Err(RuleError::BadInput(_))));
+        r.apply(1, &a, &mut rng).unwrap();
+        // Default query / llm_context.
+        assert!(matches!(plugin.query(&r.view(Some(0)), &serde_json::json!({})), Err(RuleError::BadInput(_))));
+        assert!(matches!(plugin.query(&serde_json::json!("nope"), &serde_json::json!({})), Err(RuleError::BadInput(_))));
+        assert!(plugin.llm_context(&r.view(Some(0)), 0).unwrap().is_none());
+        assert!(matches!(plugin.llm_context(&serde_json::json!(1), 0), Err(RuleError::BadInput(_))));
+        let out = r.outcome().unwrap();
+        assert_eq!(out.ranking, vec![1, 0], "the bot's +1 reached the target");
+        assert_eq!(out.scores, vec![-1, 1]);
+        assert!(r.to_act().is_empty());
+        assert_eq!(r.apply(1, &a, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+    }
+
+    #[test]
+    fn default_trait_methods() {
+        let mut rng = rng_from_seed(2);
+        let st = Bare::setup(&Opts::default(), 2, &mut rng).unwrap();
+        let v = Bare::view(&st, Some(0));
+        assert!(Bare::query(&v, &Value::Null).is_err());
+        assert!(Bare::hands(&st).is_empty());
+        assert!(Bare::llm_context(&v, 0).is_none());
+        assert_eq!(Bare::bot(Level::Master).decide(&v, 0, &mut rng), Act::Add { n: 3 });
+        assert_eq!(Bare::meta().id, "race");
+        assert_eq!(Bare::to_act(&st), vec![0]);
+        let mut st2 = st.clone();
+        assert_eq!(Bare::apply(&mut st2, 0, &Act::Add { n: 3 }, &mut rng).unwrap(), vec![3]);
+        assert!(Bare::outcome(&st2).is_none());
+        let p = Plugin::<Bare>::default();
+        assert!(p.bot_decide(&serde_json::to_value(&v).unwrap(), 0, Level::Easy, &mut rng).is_ok());
+    }
+
+    #[test]
+    fn errors_and_wire_formats() {
+        assert_eq!(illegal("x"), RuleError::Illegal("x".into()));
+        assert_eq!(RuleError::NotYourTurn.to_string(), "not your turn");
+        assert_eq!(RuleError::BadInput("b".into()).to_string(), "bad input: b");
+        assert_eq!(illegal("y").to_string(), "illegal action: y");
+        assert_eq!(serde_json::to_value(RuleError::NotYourTurn).unwrap(), serde_json::json!({"kind": "notYourTurn"}));
+        assert_eq!(
+            serde_json::to_value(illegal("z")).unwrap(),
+            serde_json::json!({"kind": "illegal", "message": "z"})
+        );
+        for l in [Level::Easy, Level::Normal, Level::Hard, Level::Master] {
+            let v = serde_json::to_value(l).unwrap();
+            assert_eq!(serde_json::from_value::<Level>(v).unwrap(), l);
+        }
+        assert_eq!(serde_json::to_value(Level::Master).unwrap(), "master");
+        assert!(Level::Easy < Level::Master);
+        // Same seed → same stream.
+        use rand::Rng as _;
+        let (mut a, mut b) = (rng_from_seed(9), rng_from_seed(9));
+        assert_eq!(a.gen::<u64>(), b.gen::<u64>());
+        let ctx = LlmContext { rules: "r".into(), situation: "s".into(), options: vec![LlmOption { label: "l".into(), action: Value::Null }] };
+        let back: LlmContext = serde_json::from_value(serde_json::to_value(&ctx).unwrap()).unwrap();
+        assert_eq!(back.options[0].label, "l");
+    }
+}

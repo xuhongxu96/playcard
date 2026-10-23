@@ -160,7 +160,8 @@ impl Bot<Holdem> for PokerBot {
         if view.phase != Phase::Betting {
             return Action::Next;
         }
-        let Some(legal) = view.legal.clone() else { return Action::Next };
+        // `legal` (and the hole cards) belong to the viewer: only decide for them.
+        let Some(legal) = view.legal.clone().filter(|_| view.me == Some(seat)) else { return Action::Next };
         let active = view.players.iter().filter(|p| !p.folded && !p.busted).count();
         let k = (active - 1).max(1) as f32;
         let mut e = self.equity(view, seat, rng);

@@ -7,8 +7,9 @@ import type { LlmProfile } from '../generated/LlmProfile'
 let ready: Promise<void> | null = null
 let loaded = false
 
-export function wasmReady(): Promise<void> {
-  ready ??= init().then(() => {
+/** Load the engine once. `input` (bytes / module) is for non-browser hosts such as tests. */
+export function wasmReady(input?: BufferSource | WebAssembly.Module): Promise<void> {
+  ready ??= init(input ? { module_or_path: input } : undefined).then(() => {
     loaded = true
   })
   return ready

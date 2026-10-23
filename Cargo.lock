@@ -2454,6 +2454,7 @@ dependencies = [
  "pc-game-guandan",
  "pc-game-holdem",
  "pc-game-zhengshangyou",
+ "rand 0.8.8",
  "serde_json",
 ]
 

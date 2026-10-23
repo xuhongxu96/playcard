@@ -1,7 +1,7 @@
 //! Headless LAN host.
 //!
 //! ```text
-//! playcard-server [--port 7878] [--name 房间名] [--web apps/client/dist]
+//! playcard-server [--port 7878] [--name 房间名] [--web apps/client/dist] [--no-mdns] [--token T]
 //! ```
 //! Prints a host link (carrying the host token) to open in a browser to
 //! configure the table, and the join link for everyone else.
@@ -21,8 +21,10 @@ async fn main() {
             "--name" => cfg.room_name = args.next().expect("--name <room>"),
             "--web" => cfg.web_root = Some(PathBuf::from(args.next().expect("--web <dir>"))),
             "--no-mdns" => cfg.advertise = false,
+            // Fixed host token (tests / scripted setups); random by default.
+            "--token" => cfg.host_token = args.next().expect("--token <token>"),
             _ => {
-                eprintln!("usage: playcard-server [--port N] [--name ROOM] [--web DIR] [--no-mdns]");
+                eprintln!("usage: playcard-server [--port N] [--name ROOM] [--web DIR] [--no-mdns] [--token T]");
                 std::process::exit(2);
             }
         }

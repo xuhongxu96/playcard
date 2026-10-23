@@ -156,3 +156,99 @@ impl TrickPlay {
         Ok(events)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testrules::Toy;
+    use pc_core::cards;
+
+    fn c(s: &str) -> Combo {
+        Toy.classify(&cards(s)).remove(0)
+    }
+
+    #[test]
+    fn errors() {
+        let mut t = TrickPlay::new(vec![cards("3S 4S 9D"), cards("5S 6S"), cards("7S 8S")], 0, false);
+        assert_eq!((t.players(), t.active_count(), t.is_lead()), (3, 3, true));
+        assert_eq!(t.play(1, &c("5S"), &Toy).unwrap_err(), RuleError::NotYourTurn);
+        assert_eq!(t.pass(2).unwrap_err(), RuleError::NotYourTurn);
+        assert!(matches!(t.pass(0), Err(RuleError::Illegal(_))), "cannot pass on lead");
+        let empty = Combo::new(crate::ComboKind::Single, 3, 1, vec![]);
+        assert!(matches!(t.play(0, &empty, &Toy), Err(RuleError::Illegal(_))));
+        assert!(matches!(t.play(0, &c("AS"), &Toy), Err(RuleError::Illegal(_))), "not in hand");
+        let lie = Combo { key: 9, ..c("3S") };
+        assert!(matches!(t.play(0, &lie, &Toy), Err(RuleError::Illegal(_))), "misdeclared");
+        let not_combo = Combo::new(crate::ComboKind::Pair, 4, 1, cards("3S 4S"));
+        assert!(matches!(t.play(0, &not_combo, &Toy), Err(RuleError::Illegal(_))));
+        t.play(0, &c("9D"), &Toy).unwrap();
+        assert!(!t.is_lead());
+        assert!(matches!(t.play(1, &c("5S"), &Toy), Err(RuleError::Illegal(_))), "does not beat");
+        assert_eq!(t.hands[0], cards("3S 4S"), "failed plays change nothing");
+    }
+
+    #[test]
+    fn trick_won_by_active_player() {
+        let mut t = TrickPlay::new(vec![cards("3S 4S"), cards("5S 6S"), cards("7S 8S")], 0, false);
+        t.play(0, &c("3S"), &Toy).unwrap();
+        t.play(1, &c("5S"), &Toy).unwrap();
+        assert_eq!(t.pass(2).unwrap(), vec![TrickEvent::Passed { seat: 2 }]);
+        assert_eq!(t.table[2], Some(TableAct::Pass));
+        let evs = t.pass(0).unwrap();
+        assert_eq!(evs[1], TrickEvent::TrickWon { seat: 1, leader: 1 });
+        assert!(t.is_lead() && t.table.iter().all(Option::is_none));
+        assert_eq!(t.turn, 1);
+        assert_eq!(t.played, cards("3S 5S"));
+    }
+
+    #[test]
+    fn finisher_hands_the_lead_on() {
+        // 接风: the finished player's partner leads.
+        let hands = || vec![cards("9S"), cards("3S 4S"), cards("5S 6S"), cards("7S 8S")];
+        let mut t = TrickPlay::new(hands(), 0, true);
+        let evs = t.play(0, &c("9S"), &Toy).unwrap();
+        assert_eq!(evs[1], TrickEvent::Finished { seat: 0, place: 1 });
+        assert!(!t.is_active(0));
+        assert_eq!(t.active_count(), 3);
+        assert_eq!(t.partner(0), 2);
+        for s in [1, 2] {
+            t.pass(s).unwrap();
+        }
+        let evs = t.pass(3).unwrap();
+        assert_eq!(evs[1], TrickEvent::TrickWon { seat: 0, leader: 2 });
+        // Without 接风 the next active seat leads.
+        let mut t = TrickPlay::new(hands(), 0, false);
+        t.play(0, &c("9S"), &Toy).unwrap();
+        for s in [1, 2] {
+            t.pass(s).unwrap();
+        }
+        assert_eq!(t.pass(3).unwrap()[1], TrickEvent::TrickWon { seat: 0, leader: 1 });
+        // With 接风 but the partner already out: next active seat.
+        let mut t = TrickPlay::new(hands(), 0, true);
+        t.finished.push(2);
+        t.play(0, &c("9S"), &Toy).unwrap();
+        t.pass(1).unwrap();
+        assert_eq!(t.pass(3).unwrap()[1], TrickEvent::TrickWon { seat: 0, leader: 1 });
+        assert_eq!(t.next_active(3), Some(1));
+    }
+
+    #[test]
+    fn last_player_out_keeps_turn() {
+        let mut t = TrickPlay::new(vec![cards("3S"), cards("4S")], 0, false);
+        t.finished.push(1);
+        t.play(0, &c("3S"), &Toy).unwrap();
+        assert_eq!(t.next_active(0), None);
+        assert_eq!(t.turn, 0);
+    }
+
+    #[test]
+    fn wire_format() {
+        let a = TableAct::Play(c("3S"));
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["type"], "play");
+        assert_eq!(serde_json::from_value::<TableAct>(v).unwrap(), a);
+        assert_eq!(serde_json::to_value(TableAct::Pass).unwrap(), serde_json::json!({"type": "pass"}));
+        let e = serde_json::to_value(TrickEvent::TrickWon { seat: 1, leader: 2 }).unwrap();
+        assert_eq!(e, serde_json::json!({"type": "trickWon", "seat": 1, "leader": 2}));
+    }
+}

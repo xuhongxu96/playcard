@@ -206,4 +206,49 @@ mod tests {
         assert_eq!(search::<Nim>(0, |_| (5, 0, None), cfg, &mut rng), Some(1));
         assert_eq!(search::<Nim>(0, |_| (7, 0, None), cfg, &mut rng), Some(3));
     }
+
+    /// Seat 0 picks 1 or 2; then seat 1 is "to act" forever with no
+    /// candidate actions in the tree but endless rollout moves.
+    struct Endless;
+
+    impl SearchGame for Endless {
+        type State = (u32, Option<u8>);
+        type Action = u8;
+
+        fn actor(s: &Self::State) -> Option<Seat> {
+            Some(if s.1.is_none() { 0 } else { 1 })
+        }
+        fn actions(s: &Self::State, _: Seat) -> Vec<u8> {
+            if s.1.is_none() {
+                vec![1, 2]
+            } else {
+                vec![]
+            }
+        }
+        fn apply(s: &mut Self::State, _: Seat, a: &u8) {
+            if s.1.is_none() {
+                s.1 = Some(*a);
+            }
+            s.0 += 1;
+        }
+        fn rollout_action(_: &Self::State, _: Seat, _: &mut Rng) -> u8 {
+            0
+        }
+        fn rewards(s: &Self::State) -> Vec<f32> {
+            vec![if s.1 == Some(2) { 1.0 } else { 0.0 }, 0.0]
+        }
+    }
+
+    #[test]
+    fn empty_actions_and_rollout_cap() {
+        let mut rng = rng_from_seed(1);
+        let cfg = SearchConfig { iterations: 200, max_rollout: 5, ..SearchConfig::default() };
+        assert_eq!(search::<Endless>(0, |_| (0, None), cfg, &mut rng), Some(2));
+        // A single legal action needs no search.
+        let stats = search_stats::<Endless>(1, |_| (0, Some(1)), cfg, &mut rng);
+        assert!(stats.is_empty());
+        let one = search_stats::<Nim>(0, |_| (1, 0, None), cfg, &mut rng);
+        assert_eq!(one, vec![(1, 1.0, 1.0)]);
+        assert_eq!(SearchConfig::default().iterations, 500);
+    }
 }

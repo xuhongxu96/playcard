@@ -273,3 +273,155 @@ pub fn search_move<R: ComboRules + Clone>(
         _ => Some(heuristic.clone()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testrules::Toy;
+    use pc_core::{cards, rng_from_seed};
+
+    fn c(s: &str) -> Combo {
+        Toy.classify(&cards(s)).into_iter().max_by_key(|c| c.kind).unwrap()
+    }
+
+    fn state(hands: &[&str], leader: Seat, teams: bool) -> ClimbState<Toy> {
+        let hands = hands.iter().map(|h| cards(h)).collect();
+        ClimbState { rules: Toy, trick: TrickPlay::new(hands, leader, teams), teams, heuristic_rollout: false }
+    }
+
+    #[test]
+    fn deal_over_ranking_and_rewards() {
+        let mut s = state(&["3S", "4S", "5S 6S"], 0, false);
+        assert!(!s.deal_over());
+        assert_eq!(Climb::<Toy>::actor(&s), Some(0));
+        s.trick.finished = vec![1];
+        s.trick.hands[1].clear();
+        assert_eq!(s.ranking(), vec![1, 0, 2], "unfinished by cards left");
+        s.trick.finished = vec![1, 0];
+        assert!(s.deal_over());
+        assert_eq!(Climb::<Toy>::actor(&s), None);
+        assert_eq!(Climb::<Toy>::rewards(&s), vec![0.5, 1.0, 0.0]);
+
+        let mut t = state(&["3S", "4S", "5S", "6S"], 0, true);
+        t.trick.finished = vec![1];
+        assert!(!t.deal_over());
+        t.trick.finished = vec![1, 3];
+        assert!(t.deal_over());
+        let r = Climb::<Toy>::rewards(&t);
+        assert_eq!(r, vec![0.0, 1.0, 0.0, 1.0], "双上");
+        t.trick.finished = vec![0, 1, 2];
+        let r = Climb::<Toy>::rewards(&t);
+        assert!(r[0] > 0.5 && r[1] < 0.5 && (r[0] - (0.5 + 2.0 / 6.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn actions_are_pruned_and_include_pass() {
+        let mut hand = String::new();
+        for r in ["3", "4", "5", "6", "7", "8", "9", "T", "J", "Q", "K"] {
+            hand += &format!("{r}S {r}H {r}D {r}C ");
+        }
+        let s = state(&[&hand, "AS"], 0, false);
+        let acts = Climb::<Toy>::actions(&s, 0);
+        assert!(acts.iter().all(Option::is_some), "no pass on lead");
+        let bombs = acts.iter().filter(|a| a.as_ref().unwrap().is_bomb()).count();
+        assert_eq!(bombs, 3);
+        assert_eq!(acts.len(), 14 + 3);
+        let mut s = state(&["AS 3D", "4S 5S"], 1, false);
+        s.trick.play(1, &c("4S"), &Toy).unwrap();
+        let acts = Climb::<Toy>::actions(&s, 0);
+        assert_eq!(acts[0], None);
+        assert_eq!(acts.len(), 2);
+        // apply: plays and passes; illegal moves are ignored.
+        Climb::<Toy>::apply(&mut s, 0, &None);
+        assert_eq!(s.trick.turn, 1);
+        Climb::<Toy>::apply(&mut s, 0, &Some(c("3D")));
+        assert_eq!(s.trick.hands[0].len(), 2);
+    }
+
+    #[test]
+    fn rollout_policy() {
+        let mut rng = rng_from_seed(4);
+        // Leading: a low group (or occasionally a random one).
+        let s = state(&["3S 3H 3D 9C", "4S"], 0, false);
+        for _ in 0..20 {
+            let m = Climb::<Toy>::rollout_action(&s, 0, &mut rng).unwrap();
+            assert!(m.cards == cards("3S 3H 3D") || m.cards == cards("9C"), "{m:?}");
+        }
+        // Following singles / pairs with the cheapest same-size group.
+        let mut s = state(&["3S", "5S 5H 9D", "8C"], 0, false);
+        s.trick.play(0, &c("3S"), &Toy).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 1, &mut rng).unwrap().cards, cards("5S"), "lowest group first");
+        let mut s = state(&["3S 3D", "5S 5H 9D", "8C"], 0, false);
+        s.trick.play(0, &c("3S 3D"), &Toy).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 1, &mut rng).unwrap().cards, cards("5S 5H"));
+        // Straights: the cheapest same-kind answer.
+        let mut s = state(&["3S 4S 5S", "6D 7D 8D 9D", "8C"], 0, false);
+        s.trick.play(0, &c("3S 4S 5S"), &Toy).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 1, &mut rng).unwrap().cards, cards("6D 7D 8D"));
+        // Never overplay the partner.
+        let mut s = state(&["3S", "9S", "4S", "TS"], 0, true);
+        s.trick.play(0, &c("3S"), &Toy).unwrap();
+        s.trick.pass(1).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 2, &mut rng), None);
+        // Can't follow: bomb only when an opponent is close to going out.
+        let mut s = state(&["AS 2C", "7S 7H 7D 7C 3D", "8C 9C TC JC QC"], 0, false);
+        s.trick.play(0, &c("AS"), &Toy).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 1, &mut rng).unwrap().kind, ComboKind::Bomb, "seat 0 has 1 card");
+        let mut s = state(&["AS 2C 3C 4C 5C 6C", "7S 7H 7D 7C 3D", "8C 9C TC JC QC"], 0, false);
+        s.trick.play(0, &c("AS"), &Toy).unwrap();
+        assert_eq!(Climb::<Toy>::rollout_action(&s, 1, &mut rng), None, "nobody close: pass");
+    }
+
+    #[test]
+    fn determinize_respects_counts_and_known_cards() {
+        let deck = pc_core::build_deck(1, false);
+        let my_hand = cards("3S 4S");
+        let played = cards("5S");
+        let counts = [2, 3, 4];
+        let k = Knowledge {
+            me: 0,
+            deck: deck.clone(),
+            my_hand: &my_hand,
+            played: &played,
+            hand_counts: &counts,
+            // Mine (ignored), a known card for seat 2, and a card no longer in the pool.
+            known: vec![(0, Card::new(9, pc_core::Suit::Hearts)), (2, Card::new(13, pc_core::Suit::Hearts)), (1, Card::new(5, pc_core::Suit::Spades))],
+        };
+        let mut rng = rng_from_seed(5);
+        let hands = determinize(&k, &mut rng);
+        assert_eq!(hands[0], my_hand);
+        assert_eq!(hands.iter().map(Vec::len).collect::<Vec<_>>(), vec![2, 3, 4]);
+        assert!(hands[2].contains(&Card::new(13, pc_core::Suit::Hearts)));
+        let all: Vec<Card> = hands.concat();
+        assert!(!all.contains(&cards("5S")[0]));
+        // Pool runs dry: hands are filled as far as possible.
+        let tiny = cards("3S 4S 5S");
+        let big = [1, 10];
+        let k = Knowledge { me: 0, deck: tiny, my_hand: &my_hand[..1], played: &[], hand_counts: &big, known: vec![] };
+        assert_eq!(determinize(&k, &mut rng)[1].len(), 2);
+    }
+
+    #[test]
+    fn search_moves() {
+        assert_eq!((iterations(Level::Easy), iterations(Level::Normal)), (0, 0));
+        assert!(iterations(Level::Master) > iterations(Level::Hard));
+        let mut rng = rng_from_seed(6);
+        // Me: a winning straight vs. weak singles. The opponent holds one card.
+        let base = TrickPlay::new(vec![cards("3S 4S 5S 6S"), Vec::new()], 0, false);
+        let my_hand = cards("3S 4S 5S 6S");
+        let counts = [4, 1];
+        let k = Knowledge { me: 0, deck: pc_core::build_deck(1, false), my_hand: &my_hand, played: &[], hand_counts: &counts, known: vec![] };
+        let heuristic = Some(c("3S"));
+        let free = search_move(&Toy, &base, false, &k, Level::Hard, &heuristic, false, false, &mut rng).unwrap();
+        assert_eq!(free.unwrap().kind, ComboKind::Straight, "a straight the lone card can't answer wins");
+        let anchored = search_move(&Toy, &base, false, &k, Level::Hard, &heuristic, true, false, &mut rng).unwrap();
+        assert_eq!(anchored.unwrap().kind, ComboKind::Straight, "a clearly better move overrides the anchor");
+        // A heuristic move pruned from the candidates is kept.
+        let pruned = Some(Combo::new(ComboKind::Bomb, 2, 1, cards("2S 2H 2D 2C")));
+        let kept = search_move(&Toy, &base, false, &k, Level::Hard, &pruned, true, false, &mut rng).unwrap();
+        assert_eq!(kept, pruned);
+        // Anchored on the best move: keeps it.
+        let best = Some(c("3S 4S 5S 6S"));
+        assert_eq!(search_move(&Toy, &base, false, &k, Level::Hard, &best, true, false, &mut rng).unwrap(), best);
+    }
+}

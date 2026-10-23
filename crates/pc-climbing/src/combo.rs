@@ -112,3 +112,32 @@ impl RankCounts {
         &self.by_rank[rank as usize][..n]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testrules::Toy;
+    use pc_core::cards;
+
+    #[test]
+    fn combo_helpers() {
+        let a = Combo::new(ComboKind::Pair, 5, 1, cards("5S 5D"));
+        let b = Combo::new(ComboKind::Pair, 5, 1, cards("5H 5C"));
+        assert!(a.same_play(&b) && a != b);
+        assert!(!a.same_play(&Combo::new(ComboKind::Pair, 6, 1, cards("6H 6C"))));
+        assert_eq!(a.cards, cards("5S 5D"), "sorted");
+        assert!(!a.is_bomb());
+        for k in [ComboKind::Bomb, ComboKind::StraightFlush, ComboKind::JokerBomb] {
+            assert!(Combo::new(k, 1, 1, vec![]).is_bomb());
+        }
+        let rc = RankCounts::new(cards("5S 5D 9C"));
+        assert_eq!((rc.count(5), rc.count(9), rc.count(2)), (2, 1, 0));
+        assert_eq!(rc.take(5, 1), &cards("5S")[..]);
+        // Default `responses` / `classify`.
+        let hand = cards("5S 5D 9C");
+        assert_eq!(Toy.responses(&hand, None).len(), Toy.enumerate(&hand).len());
+        let top = Toy.classify(&cards("8S")).remove(0);
+        assert_eq!(Toy.responses(&hand, Some(&top)).len(), 1);
+        assert!(Toy.classify(&cards("5S 9C")).is_empty());
+    }
+}

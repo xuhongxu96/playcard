@@ -438,12 +438,12 @@ impl Game for GuanDan {
             }
             (Phase::Tribute, Action::Tribute { card }) => {
                 let rules = state.rules();
-                let hand = &state.trick.hands[seat as usize];
                 let link = state
                     .tribute
                     .iter_mut()
                     .find(|l| l.giver == seat && l.card.is_none())
                     .ok_or(RuleError::NotYourTurn)?;
+                let hand = &state.trick.hands[seat as usize];
                 if !tribute_candidates(&rules, hand).contains(card) {
                     return Err(illegal("tribute must be your highest card (wilds excepted)"));
                 }
@@ -455,12 +455,12 @@ impl Game for GuanDan {
             }
             (Phase::Return, Action::Return { card }) => {
                 let rules = state.rules();
-                let hand = &state.trick.hands[seat as usize];
                 let link = state
                     .tribute
                     .iter_mut()
                     .find(|l| l.receiver == Some(seat) && l.returned.is_none())
                     .ok_or(RuleError::NotYourTurn)?;
+                let hand = &state.trick.hands[seat as usize];
                 if !return_candidates(&rules, hand).contains(card) {
                     return Err(illegal("return a card of rank 10 or lower (or your smallest card)"));
                 }
@@ -471,7 +471,7 @@ impl Game for GuanDan {
                 Ok(vec![])
             }
             (Phase::DealOver { ready }, Action::Next) => {
-                ready[seat as usize] = true;
+                *ready.get_mut(seat as usize).ok_or(RuleError::NotYourTurn)? = true;
                 if ready.iter().all(|&r| r) {
                     return Ok(start_deal(state, rng));
                 }
@@ -538,6 +538,10 @@ impl Game for GuanDan {
             }
             _ => return None,
         };
+        // Nothing to decide (e.g. a seat that is not giving / receiving tribute).
+        if options.is_empty() {
+            return None;
+        }
         let counts: Vec<String> = view
             .hand_counts
             .iter()
@@ -596,7 +600,7 @@ pub struct HeuristicBot {
 
 impl HeuristicBot {
     /// Return the low card whose loss hurts the hand plan least.
-    fn choose_return(view: &View) -> Card {
+    fn choose_return(view: &View) -> Option<Card> {
         let rules = view.rules();
         let mut planner = Planner::new(&rules);
         let mut best: Option<(f32, Card)> = None;
@@ -608,15 +612,16 @@ impl HeuristicBot {
                 best = Some((cost, c));
             }
         }
-        best.map(|(_, c)| c).unwrap_or(view.hand[0])
+        best.map(|(_, c)| c)
     }
 }
 
 impl Bot<GuanDan> for HeuristicBot {
     fn decide(&mut self, view: &View, seat: Seat, rng: &mut Rng) -> Action {
         match view.phase {
-            Phase::Tribute => Action::Tribute { card: view.tribute_options[0] },
-            Phase::Return => Action::Return { card: Self::choose_return(view) },
+            // No options: this seat has nothing to give / return (not its decision).
+            Phase::Tribute => view.tribute_options.first().map_or(Action::Pass, |&card| Action::Tribute { card }),
+            Phase::Return => Self::choose_return(view).map_or(Action::Pass, |card| Action::Return { card }),
             Phase::DealOver { .. } | Phase::MatchOver { .. } => Action::Next,
             Phase::Playing => {
                 let rules = view.rules();
@@ -767,5 +772,447 @@ mod tests {
         finish_deal(&mut state);
         assert!(GuanDan::outcome(&state).is_none());
         assert_eq!(state.a_fails[0], 1);
+    }
+}
+
+#[cfg(test)]
+mod fuzz {
+    use super::*;
+    use pc_core::rng_from_seed;
+    use rand::Rng as _;
+
+    fn hints(view: &View) -> Vec<Combo> {
+        serde_json::from_value(GuanDan::query(view, &json!({"type": "hints"})).unwrap()).unwrap()
+    }
+
+    fn random_action(view: &View, rng: &mut Rng) -> Action {
+        let pick = |v: &[Card], rng: &mut Rng| v[rng.gen_range(0..v.len())];
+        match view.phase {
+            Phase::Tribute => Action::Tribute { card: pick(&view.tribute_options, rng) },
+            Phase::Return => Action::Return { card: pick(&view.tribute_options, rng) },
+            Phase::DealOver { .. } | Phase::MatchOver { .. } => Action::Next,
+            Phase::Playing => {
+                let mut options: Vec<Action> = hints(view).into_iter().map(|combo| Action::Play { combo }).collect();
+                if view.last.is_some() {
+                    // Passing is common in real play; weight it so tricks end.
+                    options.extend([Action::Pass, Action::Pass, Action::Pass]);
+                    if options.len() > 3 && rng.gen_bool(0.5) {
+                        // Prefer non-bomb answers half the time, like real players.
+                        options.retain(|a| !matches!(a, Action::Play { combo } if combo.is_bomb()));
+                    }
+                }
+                assert!(!options.is_empty(), "no legal action when leading");
+                options[rng.gen_range(0..options.len())].clone()
+            }
+        }
+    }
+
+    fn check_view(state: &State, seat: Seat) -> View {
+        let v = GuanDan::view(state, Some(seat));
+        assert_eq!(v.hand, state.trick.hands[seat as usize]);
+        for l in &v.tribute {
+            if state.phase == Phase::Tribute && l.giver != seat {
+                assert_eq!(l.card, None, "others' tribute picks are hidden");
+            }
+            if l.giver != seat && l.receiver != Some(seat) {
+                assert_eq!(l.returned, None, "還贡 is face down");
+            }
+        }
+        let acting = GuanDan::to_act(state).contains(&seat);
+        match state.phase {
+            Phase::Tribute | Phase::Return => assert_eq!(!v.tribute_options.is_empty(), acting),
+            _ => assert!(v.tribute_options.is_empty()),
+        }
+        v
+    }
+
+    /// Helpers and bots on any seat's view must never panic; on the acting
+    /// seat their actions must be accepted.
+    fn probe(state: &State, seat: Seat, step: usize, rng: &mut Rng) {
+        let acting = GuanDan::to_act(state).contains(&seat);
+        let view = GuanDan::view(state, Some(seat));
+        for q in [json!({"type": "arrange"}), json!({"type": "counter"}), json!({"type": "hints"})] {
+            GuanDan::query(&view, &q).unwrap();
+        }
+        assert!(GuanDan::query(&view, &json!({"type": "what"})).is_err());
+        for h in hints(&view).iter().take(3) {
+            let m: Vec<Combo> =
+                serde_json::from_value(GuanDan::query(&view, &json!({"type": "match", "cards": h.cards})).unwrap()).unwrap();
+            assert!(m.iter().any(|c| c.same_play(h)), "match finds hinted {h:?}");
+        }
+        if let Some(ctx) = GuanDan::llm_context(&view, seat) {
+            assert!(!ctx.options.is_empty(), "{:?}", state.phase);
+            if acting {
+                let o = &ctx.options[rng.gen_range(0..ctx.options.len())];
+                let a: Action = serde_json::from_value(o.action.clone()).unwrap();
+                GuanDan::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("llm option {a:?}: {e}"));
+            }
+        }
+        let mut levels = vec![Level::Easy, Level::Normal];
+        if step.is_multiple_of(50) {
+            levels.push(Level::Hard);
+        }
+        if step.is_multiple_of(500) {
+            levels.push(Level::Master);
+        }
+        for level in levels {
+            let a = GuanDan::bot(level).decide(&view, seat, rng);
+            if acting {
+                GuanDan::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("{level:?} bot {a:?}: {e}"));
+            }
+        }
+    }
+
+    fn run(seed: u64, opts: &Options, max_deals: u32) -> State {
+        let mut rng = rng_from_seed(seed);
+        let mut state = GuanDan::setup(opts, 4, &mut rng).unwrap();
+        let mut steps = 0;
+        while GuanDan::outcome(&state).is_none() && state.deal <= max_deals {
+            let actors = GuanDan::to_act(&state);
+            assert!(!actors.is_empty(), "seed {seed}: stuck in {:?}", state.phase);
+            for seat in actors {
+                let view = check_view(&state, seat);
+                if steps % 11 == 0 {
+                    probe(&state, seat, steps, &mut rng);
+                    probe(&state, (seat + 1) % 4, steps + 1, &mut rng);
+                }
+                if steps % 5 == 0 {
+                    let before = serde_json::to_value(&state).unwrap();
+                    let other = (0..4).find(|s| !GuanDan::to_act(&state).contains(s));
+                    // (A repeated `Next` is an idempotent no-op, so only check the other phases.)
+                    if let Some(o) = other.filter(|_| !matches!(state.phase, Phase::DealOver { .. })) {
+                        let a = random_action(&view, &mut rng);
+                        let r = GuanDan::apply(&mut state, o, &a, &mut rng);
+                        assert!(r.is_err(), "seat {o} not to act: {a:?} accepted in {:?}", state.phase);
+                    }
+                    assert!(GuanDan::apply(&mut state, 7, &Action::Next, &mut rng).is_err());
+                    assert_eq!(serde_json::to_value(&state).unwrap(), before, "rejected actions leave no trace");
+                }
+                let action = random_action(&view, &mut rng);
+                GuanDan::apply(&mut state, seat, &action, &mut rng)
+                    .unwrap_or_else(|e| panic!("seed {seed} deal {}: legal {action:?} rejected: {e}", state.deal));
+            }
+            let held: usize = state.trick.hands.iter().map(Vec::len).sum();
+            assert_eq!(held + state.trick.played.len(), 108, "seed {seed}: cards conserved");
+            assert!(state.levels.iter().all(|l| (2..=ACE).contains(l)));
+            steps += 1;
+            assert!(steps < 100_000, "seed {seed}: no progress");
+        }
+        state
+    }
+
+    #[test]
+    fn random_play_is_always_accepted() {
+        for seed in 0..12u64 {
+            let opts = Options {
+                start_level: [2, 7, 12, 13][seed as usize % 4],
+                a_fail_limit: [3, 1, 0][seed as usize % 3],
+                tribute: seed % 5 != 4,
+            };
+            run(seed, &opts, 4);
+        }
+    }
+
+    #[test]
+    fn random_matches_terminate() {
+        for seed in 100..106u64 {
+            let opts = Options { start_level: 13 + (seed % 2) as u8, a_fail_limit: [3, 1, 0][seed as usize % 3], tribute: true };
+            let state = run(seed, &opts, 200);
+            let out = GuanDan::outcome(&state).unwrap_or_else(|| panic!("seed {seed}: match over in 200 deals"));
+            assert_eq!(out.scores.iter().sum::<i64>(), 0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod more_tests {
+    use super::*;
+    use pc_core::{cards, rng_from_seed};
+
+    fn fresh(opts: &Options, seed: u64) -> (State, Rng) {
+        let mut rng = rng_from_seed(seed);
+        let state = GuanDan::setup(opts, 4, &mut rng).unwrap();
+        (state, rng)
+    }
+
+    /// End the current deal with `finished` and have everyone press Next.
+    fn next_deal_with(state: &mut State, finished: Vec<Seat>, rng: &mut Rng) -> Vec<Event> {
+        state.trick.finished = finished;
+        finish_deal(state);
+        for s in 0..3 {
+            assert!(GuanDan::apply(state, s, &Action::Next, rng).unwrap().is_empty());
+        }
+        GuanDan::apply(state, 3, &Action::Next, rng).unwrap()
+    }
+
+    #[test]
+    fn setup_and_meta() {
+        let mut rng = rng_from_seed(0);
+        for p in [0, 3, 5, 8] {
+            assert!(matches!(GuanDan::setup(&Options::default(), p, &mut rng), Err(RuleError::BadInput(_))));
+        }
+        for level in [0, 1, 15, 200] {
+            let o = Options { start_level: level, ..Options::default() };
+            assert!(matches!(GuanDan::setup(&o, 4, &mut rng), Err(RuleError::BadInput(_))));
+        }
+        let m = GuanDan::meta();
+        assert_eq!((m.id.as_str(), m.min_players, m.max_players, m.teams), ("guandan", 4, 4, true));
+        let (state, _) = fresh(&Options { start_level: 9, ..Options::default() }, 1);
+        assert_eq!(state.level(), 9);
+        assert_eq!(state.phase, Phase::Playing, "no tribute on the first deal");
+        assert!(state.trick.hands.iter().all(|h| h.len() == 27));
+        assert_eq!(GuanDan::hands(&state), state.trick.hands);
+        assert_eq!(GuanDan::to_act(&state), vec![state.trick.turn]);
+        assert_eq!(team(3), 1);
+        assert_eq!(partner(1), 3);
+    }
+
+    #[test]
+    fn wrong_phase_and_bad_tribute_cards() {
+        let (mut state, mut rng) = fresh(&Options::default(), 2);
+        let (card, turn) = (state.trick.hands[0][0], state.trick.turn);
+        for a in [Action::Tribute { card }, Action::Return { card }, Action::Next] {
+            assert!(matches!(GuanDan::apply(&mut state, turn, &a, &mut rng), Err(RuleError::Illegal(_))));
+        }
+        // Normal tribute from seat 3 (find a seed without 抗贡).
+        let (mut state, mut rng) = tribute_state(vec![0, 1, 2]);
+        assert_eq!(GuanDan::to_act(&state), vec![3]);
+        let hand3 = state.trick.hands[3].clone();
+        let best = tribute_candidates(&state.rules(), &hand3);
+        let low = *hand3.iter().find(|c| !best.contains(c)).unwrap();
+        assert!(matches!(GuanDan::apply(&mut state, 3, &Action::Tribute { card: low }, &mut rng), Err(RuleError::Illegal(_))));
+        assert_eq!(GuanDan::apply(&mut state, 0, &Action::Tribute { card: best[0] }, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        assert_eq!(GuanDan::apply(&mut state, 9, &Action::Tribute { card: best[0] }, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        assert!(GuanDan::apply(&mut state, 3, &Action::Pass, &mut rng).is_err());
+        // 进贡 options / LLM options in the tribute phase.
+        let v = GuanDan::view(&state, Some(3));
+        assert_eq!(v.tribute_options, best);
+        let ctx = GuanDan::llm_context(&v, 3).unwrap();
+        assert!(ctx.options.iter().all(|o| o.label.starts_with("进贡")));
+        assert!(GuanDan::llm_context(&GuanDan::view(&state, Some(1)), 1).is_none(), "seat 1 has nothing to do");
+        assert_eq!(GuanDan::bot(Level::Normal).decide(&GuanDan::view(&state, Some(1)), 1, &mut rng), Action::Pass);
+        let evs = GuanDan::apply(&mut state, 3, &Action::Tribute { card: best[0] }, &mut rng).unwrap();
+        let Event::Tributes { links } = &evs[0] else { panic!("{evs:?}") };
+        assert_eq!(links[0].receiver, Some(0));
+        assert!(state.trick.hands[0].contains(&best[0]));
+        assert_eq!(state.phase, Phase::Return);
+        assert_eq!(GuanDan::to_act(&state), vec![0]);
+        // 还贡: a card above 10 is refused when low cards exist.
+        let hand0 = state.trick.hands[0].clone();
+        let ok = return_candidates(&state.rules(), &hand0);
+        if let Some(&high) = hand0.iter().find(|c| !ok.contains(c)) {
+            assert!(matches!(GuanDan::apply(&mut state, 0, &Action::Return { card: high }, &mut rng), Err(RuleError::Illegal(_))));
+        }
+        assert_eq!(GuanDan::apply(&mut state, 3, &Action::Return { card: ok[0] }, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        assert_eq!(GuanDan::apply(&mut state, 8, &Action::Return { card: ok[0] }, &mut rng).unwrap_err(), RuleError::NotYourTurn);
+        let v = GuanDan::view(&state, Some(0));
+        let ctx = GuanDan::llm_context(&v, 0).unwrap();
+        assert!(ctx.options.iter().all(|o| o.label.starts_with("还贡")));
+        assert_eq!(GuanDan::bot(Level::Easy).decide(&GuanDan::view(&state, Some(2)), 2, &mut rng), Action::Pass);
+        let Action::Return { card } = GuanDan::bot(Level::Normal).decide(&v, 0, &mut rng) else { panic!() };
+        assert!(ok.contains(&card));
+        GuanDan::apply(&mut state, 0, &Action::Return { card }, &mut rng).unwrap();
+        assert_eq!(state.phase, Phase::Playing);
+        assert_eq!(state.trick.turn, 3, "the tribute payer leads");
+        assert!(state.trick.hands.iter().all(|h| h.len() == 27));
+    }
+
+    /// A state right after `finished` ended the first deal, in a real tribute phase.
+    fn tribute_state(finished: Vec<Seat>) -> (State, Rng) {
+        (0..200u64)
+            .find_map(|seed| {
+                let (mut state, mut rng) = fresh(&Options::default(), seed);
+                next_deal_with(&mut state, finished.clone(), &mut rng);
+                (state.phase == Phase::Tribute).then_some((state, rng))
+            })
+            .expect("some seed has a normal tribute")
+    }
+
+    #[test]
+    fn double_down_pays_two_tributes() {
+        let (mut state, mut rng) = tribute_state(vec![0, 2]);
+        let mut acting = GuanDan::to_act(&state);
+        acting.sort();
+        assert_eq!(acting, vec![1, 3]);
+        // Giver 1 picks first; its pick stays hidden from the others until settled.
+        let c1 = GuanDan::view(&state, Some(1)).tribute_options[0];
+        assert!(GuanDan::apply(&mut state, 1, &Action::Tribute { card: c1 }, &mut rng).unwrap().is_empty());
+        assert!(GuanDan::view(&state, Some(3)).tribute.iter().all(|l| l.card.is_none()));
+        assert_eq!(GuanDan::to_act(&state), vec![3]);
+        let c3 = GuanDan::view(&state, Some(3)).tribute_options[0];
+        GuanDan::apply(&mut state, 3, &Action::Tribute { card: c3 }, &mut rng).unwrap();
+        let rules = state.rules();
+        let big = if rules.order(c1) >= rules.order(c3) { 1 } else { 3 };
+        let link_of = |g: Seat| state.tribute.iter().find(|l| l.giver == g).unwrap().clone();
+        assert_eq!(link_of(big).receiver, Some(0), "larger tribute (or seat after 上游 on a tie) goes to 上游");
+        assert_eq!(link_of(4 - big).receiver, Some(2));
+        assert_eq!(state.pending_leader, big);
+        let mut acting = GuanDan::to_act(&state);
+        acting.sort();
+        assert_eq!(acting, vec![0, 2]);
+        for s in [2, 0] {
+            let card = GuanDan::view(&state, Some(s)).tribute_options[0];
+            GuanDan::apply(&mut state, s, &Action::Return { card }, &mut rng).unwrap();
+        }
+        assert_eq!(state.trick.turn, big);
+    }
+
+    #[test]
+    fn tribute_tie_break_and_order() {
+        // settle_tribute directly with chosen cards.
+        let (state, _) = tribute_state(vec![1, 3]);
+        let hi = Card::BIG_JOKER;
+        let lo = Card::new(3, pc_core::Suit::Spades);
+        for (c0, c2, big) in [(hi, lo, 0u8), (lo, hi, 2), (hi, hi, 2)] {
+            let mut s = state.clone();
+            s.trick.hands[0].push(c0);
+            s.trick.hands[2].push(c2);
+            for l in &mut s.tribute {
+                l.card = Some(if l.giver == 0 { c0 } else { c2 });
+            }
+            settle_tribute(&mut s);
+            let to_winner = s.tribute.iter().find(|l| l.receiver == Some(1)).unwrap().giver;
+            assert_eq!(to_winner, big, "{c0} vs {c2}: ranking[0]=1, seat 2 follows it");
+            assert_eq!(s.pending_leader, big);
+        }
+    }
+
+    #[test]
+    fn anti_tribute_with_both_big_jokers() {
+        // Give the payer both big jokers before the tribute decision.
+        let (mut state, _) = fresh(&Options::default(), 4);
+        state.trick.finished = vec![0, 1, 2];
+        finish_deal(&mut state);
+        state.phase = Phase::DealOver { ready: vec![true; 4] };
+        state.last_result.as_mut().unwrap().ranking = vec![0, 1, 2, 3];
+        // Deal until seat 3 happens to hold both 大王.
+        for seed in 0..500u64 {
+            let mut s = state.clone();
+            let mut r = rng_from_seed(seed);
+            let evs = start_deal(&mut s, &mut r);
+            if evs.iter().any(|e| matches!(e, Event::AntiTribute { .. })) {
+                assert_eq!(s.phase, Phase::Playing);
+                assert_eq!(s.trick.turn, 0, "上游 leads after 抗贡");
+                assert_eq!(s.trick.hands[3].iter().filter(|c| c.rank == BIG_JOKER).count(), 2);
+                return;
+            }
+        }
+        panic!("no 抗贡 in 500 deals");
+    }
+
+    #[test]
+    fn double_down_anti_tribute_counts_both_payers() {
+        let (state, _) = fresh(&Options::default(), 5);
+        let mut base = state.clone();
+        base.trick.finished = vec![0, 2];
+        finish_deal(&mut base);
+        let found = (0..2000u64).any(|seed| {
+            let mut s = base.clone();
+            let evs = start_deal(&mut s, &mut rng_from_seed(seed));
+            let split = s.trick.hands[1].iter().filter(|c| c.rank == BIG_JOKER).count() == 1
+                && s.trick.hands[3].iter().filter(|c| c.rank == BIG_JOKER).count() == 1;
+            if split {
+                assert!(matches!(&evs[1], Event::AntiTribute { seats } if seats == &vec![1, 3]));
+            }
+            split
+        });
+        assert!(found);
+    }
+
+    #[test]
+    fn no_tribute_option_and_leader() {
+        let opts = Options { tribute: false, ..Options::default() };
+        let (mut state, mut rng) = fresh(&opts, 6);
+        let evs = next_deal_with(&mut state, vec![2, 1, 0], &mut rng);
+        assert!(matches!(evs[0], Event::Deal { deal: 2, banker: 0, .. }));
+        assert_eq!(state.phase, Phase::Playing);
+        assert_eq!(state.trick.turn, 2, "上游 leads without tribute");
+        assert_eq!(state.levels, [4, 2], "1·3 名: +2");
+    }
+
+    #[test]
+    fn a_fail_limit_resets_level() {
+        for (limit, fails_to_reset) in [(1u8, 1u8), (3, 3)] {
+            let opts = Options { a_fail_limit: limit, ..Options::default() };
+            let (mut state, _) = fresh(&opts, 7);
+            state.levels = [ACE, 4];
+            state.banker = 0;
+            for i in 1..=fails_to_reset {
+                state.banker = 0;
+                state.trick.finished = vec![1, 3]; // opponents win 双上
+                finish_deal(&mut state);
+                if i < fails_to_reset {
+                    assert_eq!(state.levels[0], ACE);
+                    assert_eq!(state.a_fails[0], i);
+                }
+            }
+            assert_eq!(state.levels[0], 2, "limit {limit}: back to 2");
+            assert_eq!(state.a_fails[0], 0);
+        }
+        // 0 = never drop back.
+        let (mut state, _) = fresh(&Options { a_fail_limit: 0, ..Options::default() }, 7);
+        for _ in 0..5 {
+            state.levels[0] = ACE;
+            state.banker = 0;
+            state.trick.finished = vec![1, 3];
+            finish_deal(&mut state);
+        }
+        assert_eq!(state.levels[0], ACE);
+        assert_eq!(state.a_fails[0], 5);
+        // Levels cap at A for the non-banker team.
+        let (mut state, _) = fresh(&Options::default(), 8);
+        state.levels = [5, 13];
+        state.banker = 0;
+        state.trick.finished = vec![1, 3];
+        finish_deal(&mut state);
+        assert_eq!(state.levels[1], ACE);
+        assert!(GuanDan::outcome(&state).is_none(), "reaching A is not winning");
+    }
+
+    #[test]
+    fn outcome_for_team_one_and_match_over_phase() {
+        let (mut state, mut rng) = fresh(&Options::default(), 9);
+        state.levels = [5, ACE];
+        state.banker = 1;
+        state.trick.finished = vec![3, 1];
+        let evs = finish_deal(&mut state);
+        assert!(evs.iter().any(|e| matches!(e, Event::MatchOver { winner: 1 })));
+        let out = GuanDan::outcome(&state).unwrap();
+        assert_eq!(out.scores, vec![-1, 1, -1, 1]);
+        assert_eq!(out.ranking, vec![1, 3, 0, 2]);
+        assert!(out.summary.contains("东西"));
+        assert!(GuanDan::to_act(&state).is_empty());
+        assert!(GuanDan::apply(&mut state, 0, &Action::Next, &mut rng).is_err());
+        let v = GuanDan::view(&state, Some(0));
+        assert!(GuanDan::llm_context(&v, 0).is_none());
+        assert_eq!(GuanDan::bot(Level::Normal).decide(&v, 0, &mut rng), Action::Next);
+    }
+
+    #[test]
+    fn playing_llm_context_and_queries() {
+        let (mut state, mut rng) = fresh(&Options::default(), 10);
+        state.trick = TrickPlay::new(vec![cards("3S 3H 4S"), cards("5S 6S"), cards("7S 8S"), cards("9S TS")], 0, true);
+        let v = GuanDan::view(&state, Some(0));
+        let ctx = GuanDan::llm_context(&v, 0).unwrap();
+        assert!(ctx.rules.contains("掼蛋"));
+        assert!(ctx.situation.contains("无（你领出）"));
+        assert!(ctx.situation.contains("队友"));
+        assert!(GuanDan::llm_context(&GuanDan::view(&state, Some(1)), 1).is_none(), "not seat 1's turn");
+        let combo = state.rules().classify(&cards("3S")).remove(0);
+        GuanDan::apply(&mut state, 0, &Action::Play { combo }, &mut rng).unwrap();
+        let ctx = GuanDan::llm_context(&GuanDan::view(&state, Some(1)), 1).unwrap();
+        assert!(ctx.options[0].label.contains("pass"));
+        assert!(ctx.situation.contains("座位0 出"));
+        let arranged: Vec<Card> =
+            serde_json::from_value(GuanDan::query(&GuanDan::view(&state, Some(0)), &json!({"type": "arrange"})).unwrap()).unwrap();
+        assert_eq!(arranged, cards("4S 3H"));
+        assert!(GuanDan::query(&v, &json!(42)).is_err());
+        assert_eq!(describe(&state.trick.last.clone().unwrap().1), "Single: 3S");
+        // Hard / Master bots search in the endgame and pick legal plays.
+        for level in [Level::Hard, Level::Master] {
+            let v = GuanDan::view(&state, Some(1));
+            let a = GuanDan::bot(level).decide(&v, 1, &mut rng);
+            GuanDan::apply(&mut state.clone(), 1, &a, &mut rng).unwrap();
+        }
     }
 }

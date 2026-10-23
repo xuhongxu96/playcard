@@ -5,3 +5,6 @@ dist/
 apps/client/src/wasm/pkg/
 apps/client/src-tauri/gen/
 apps/client/src-tauri/plugins/multicast/android/.tauri/
+apps/client/test-results/
+apps/client/playwright-report/
+apps/client/coverage/

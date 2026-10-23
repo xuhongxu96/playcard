@@ -301,27 +301,94 @@ mod tests {
         assert!(parse_choice(r#"{"choice": 9}"#, 5).is_err());
     }
 
-    /// A one-shot fake OpenAI-compatible server returning `body`.
-    async fn fake_server(body: &'static str) -> String {
+    /// A fake HTTP server answering every request with `status` and `body`;
+    /// it records each raw request (headers and body) for inspection.
+    struct Fake {
+        root: String,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl Fake {
+        fn request(&self, i: usize) -> String {
+            self.requests.lock().unwrap()[i].clone()
+        }
+        fn count(&self) -> usize {
+            self.requests.lock().unwrap().len()
+        }
+    }
+
+    async fn fake(status: u16, body: impl Into<String>) -> Fake {
+        let body: String = body.into();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = requests.clone();
         tokio::spawn(async move {
-            let (mut sock, _) = listener.accept().await.unwrap();
-            let mut buf = vec![0u8; 16384];
-            let _ = sock.read(&mut buf).await;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            sock.write_all(resp.as_bytes()).await.unwrap();
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                // Read headers, then as much body as content-length says.
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let head_end = loop {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break None;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        break Some(p + 4);
+                    }
+                };
+                let Some(head_end) = head_end else { continue };
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                let len: usize = head
+                    .lines()
+                    .find_map(|l| l.strip_prefix("content-length:"))
+                    .and_then(|v| v.trim().parse().ok())
+                    .unwrap_or(0);
+                while buf.len() < head_end + len {
+                    let n = sock.read(&mut chunk).await.unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                log.lock().unwrap().push(String::from_utf8_lossy(&buf).into_owned());
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
         });
-        format!("http://{addr}/v1")
+        Fake { root: format!("http://{addr}"), requests }
+    }
+
+    /// The JSON body of a recorded request.
+    fn body_of(req: &str) -> Value {
+        serde_json::from_str(&req[req.find("\r\n\r\n").unwrap() + 4..]).unwrap()
+    }
+
+    fn ctx(n: usize) -> LlmContext {
+        LlmContext {
+            rules: "规则R".into(),
+            situation: "局面S".into(),
+            options: (0..n).map(|i| LlmOption { label: format!("opt{i}"), action: json!({"i": i}) }).collect(),
+        }
+    }
+
+    fn claude(root: &str) -> LlmProfile {
+        LlmProfile { base_url: format!("{root}/"), api_key: "sk-test".into(), ..presets()[0].clone() }
+    }
+
+    fn openai(root: &str) -> LlmProfile {
+        LlmProfile { base_url: format!("{root}/v1"), model: "m".into(), ..presets()[2].clone() }
     }
 
     #[tokio::test]
     async fn openai_compatible_roundtrip() {
-        let base = fake_server(r#"{"choices":[{"message":{"content":"{\"choice\": 1, \"reason\": \"留大牌\"}"}}]}"#).await;
-        let profile = LlmProfile { base_url: base, model: "test".into(), ..presets()[1].clone() };
+        let server = fake(200, r#"{"choices":[{"message":{"content":"{\"choice\": 1, \"reason\": \"留大牌\"}"}}]}"#).await;
+        let profile = LlmProfile { base_url: format!("{}/v1", server.root), model: "test".into(), ..presets()[1].clone() };
         let ctx = LlmContext {
             rules: "r".into(),
             situation: "s".into(),
@@ -333,5 +400,214 @@ mod tests {
         let (action, choice) = decide(&profile, &ctx).await.unwrap();
         assert_eq!(action, json!({"type": "play"}));
         assert_eq!(choice.reason, "留大牌");
+    }
+
+    #[tokio::test]
+    async fn openai_compatible_request_shape() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"2"}}]}"#).await;
+        // Without a key: no Authorization header (local servers such as Ollama).
+        let (action, choice) = decide(&openai(&server.root), &ctx(3)).await.unwrap();
+        assert_eq!((action, choice.index, choice.reason.as_str()), (json!({"i": 2}), 2, ""));
+        let req = server.request(0);
+        assert!(req.starts_with("POST /v1/chat/completions "), "{req}");
+        assert!(!req.to_lowercase().contains("authorization:"));
+        let body = body_of(&req);
+        assert_eq!(body["model"], "m");
+        assert_eq!(body["max_tokens"], 4096);
+        assert_eq!(body["messages"][0]["role"], "system");
+        assert_eq!(body["messages"][0]["content"], SYSTEM);
+        assert_eq!(body["messages"][1]["content"], prompt(&ctx(3)));
+        // With a key: bearer auth.
+        let profile = LlmProfile { api_key: "k1".into(), ..openai(&server.root) };
+        decide(&profile, &ctx(3)).await.unwrap();
+        assert!(server.request(1).to_lowercase().contains("authorization: bearer k1"));
+        // A reply without content parses as nothing.
+        let empty = fake(200, r#"{"choices":[]}"#).await;
+        assert!(matches!(decide(&openai(&empty.root), &ctx(3)).await, Err(LlmError::Unparseable(t)) if t.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn anthropic_text_blocks_are_joined_and_thinking_ignored() {
+        let reply = json!({
+            "stop_reason": "end_turn",
+            "content": [
+                {"type": "thinking", "thinking": "{\"choice\": 0}"},
+                {"type": "text", "text": "{\"choice\": 1, "},
+                {"type": "text", "text": "\"reason\": \"稳\"}"},
+            ],
+        });
+        let server = fake(200, reply.to_string()).await;
+        let (action, choice) = decide(&claude(&server.root), &ctx(3)).await.unwrap();
+        assert_eq!(action, json!({"i": 1}));
+        assert_eq!(choice.reason, "稳");
+        let req = server.request(0);
+        let lower = req.to_lowercase();
+        assert!(req.starts_with("POST /v1/messages "), "trailing slash in base is trimmed: {req}");
+        assert!(lower.contains("x-api-key: sk-test"));
+        assert!(lower.contains("anthropic-version: 2026-10-21"));
+        assert!(lower.contains("anthropic-dangerous-direct-browser-access: true"));
+        assert!(!lower.contains("anthropic-workspace-id"), "no workspace header unless configured");
+        let body = body_of(&req);
+        assert_eq!(body["model"], presets()[0].model);
+        assert_eq!(body["system"], SYSTEM);
+        assert_eq!(body["output_config"], json!({"effort": "low"}));
+        assert_eq!(body["messages"], json!([{"role": "user", "content": prompt(&ctx(3))}]));
+
+        // Workspace header when set (an empty one counts as unset); no effort → no output_config.
+        let profile = LlmProfile { workspace_id: Some("ws-1".into()), effort: None, ..claude(&server.root) };
+        complete(&profile, "s", "u", 10).await.unwrap();
+        let req = server.request(1);
+        assert!(req.to_lowercase().contains("anthropic-workspace-id: ws-1"));
+        assert!(body_of(&req).get("output_config").is_none());
+        let profile = LlmProfile { workspace_id: Some(String::new()), ..claude(&server.root) };
+        complete(&profile, "s", "u", 10).await.unwrap();
+        assert!(!server.request(2).to_lowercase().contains("anthropic-workspace-id"));
+    }
+
+    #[tokio::test]
+    async fn anthropic_refusal_and_errors() {
+        let server = fake(200, json!({"stop_reason": "refusal", "content": []}).to_string()).await;
+        assert!(matches!(decide(&claude(&server.root), &ctx(2)).await, Err(LlmError::Refusal)));
+
+        let long = "e".repeat(2000);
+        let server = fake(529, long).await;
+        match complete(&claude(&server.root), "s", "u", 1).await {
+            Err(LlmError::Http { status: 529, body }) => assert_eq!(body.len(), 500, "error bodies are truncated"),
+            other => panic!("{other:?}"),
+        }
+        let server = fake(401, "{\"error\":\"bad key\"}").await;
+        let e = list_models(&claude(&server.root)).await.unwrap_err();
+        assert_eq!(e.to_string(), "HTTP 401: {\"error\":\"bad key\"}");
+
+        // A success status whose body is not JSON.
+        let server = fake(200, "not json").await;
+        assert!(matches!(complete(&claude(&server.root), "s", "u", 1).await, Err(LlmError::Network(_))));
+
+        // No text at all → nothing to parse.
+        let server = fake(200, json!({"content": [{"type": "thinking", "thinking": "hmm"}]}).to_string()).await;
+        assert!(matches!(decide(&claude(&server.root), &ctx(2)).await, Err(LlmError::Unparseable(_))));
+        let server = fake(200, json!({"content": [{"type": "text", "text": "I cannot decide."}]}).to_string()).await;
+        let e = decide(&claude(&server.root), &ctx(2)).await.unwrap_err();
+        assert_eq!(e.to_string(), "could not parse a choice from: I cannot decide.");
+
+        // Nothing listening.
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", dead.local_addr().unwrap());
+        drop(dead);
+        let e = complete(&claude(&root), "s", "u", 1).await.unwrap_err();
+        assert!(matches!(e, LlmError::Network(_)) && e.to_string().starts_with("network: "), "{e}");
+    }
+
+    #[tokio::test]
+    async fn missing_configuration_is_reported_before_any_request() {
+        let server = fake(200, "{}").await;
+        let no_key = LlmProfile { api_key: String::new(), ..claude(&server.root) };
+        let e = complete(&no_key, "s", "u", 1).await.unwrap_err();
+        assert!(matches!(e, LlmError::Config("api key")));
+        assert_eq!(e.to_string(), "profile is missing api key");
+        let no_model = LlmProfile { model: String::new(), ..openai(&server.root) };
+        assert!(matches!(complete(&no_model, "s", "u", 1).await, Err(LlmError::Config("model"))));
+        let no_model = LlmProfile { model: String::new(), ..claude(&server.root) };
+        assert!(matches!(decide(&no_model, &ctx(2)).await, Err(LlmError::Config("model"))));
+        assert_eq!(server.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_single_option_needs_no_model() {
+        // The profile points nowhere: the call must not even be attempted.
+        let profile = LlmProfile { base_url: "http://127.0.0.1:1".into(), api_key: String::new(), ..presets()[0].clone() };
+        let (action, choice) = decide(&profile, &ctx(1)).await.unwrap();
+        assert_eq!((action, choice.index, choice.reason.as_str()), (json!({"i": 0}), 0, "唯一选择"));
+    }
+
+    #[tokio::test]
+    async fn explain_sends_the_question_with_the_situation() {
+        let server = fake(200, json!({"content": [{"type": "text", "text": "先出对子。"}]}).to_string()).await;
+        let text = explain(&claude(&server.root), &ctx(2), "该出什么？").await.unwrap();
+        assert_eq!(text, "先出对子。");
+        let body = body_of(&server.request(0));
+        let user = body["messages"][0]["content"].as_str().unwrap();
+        assert!(user.starts_with(&prompt(&ctx(2))) && user.ends_with("玩家的问题：该出什么？"), "{user}");
+        assert!(body["system"].as_str().unwrap().contains("教练"));
+    }
+
+    #[tokio::test]
+    async fn list_models_for_both_kinds() {
+        let models = json!({"data": [{"id": "a"}, {"name": "no id"}, {"id": "b"}]}).to_string();
+        let server = fake(200, models).await;
+        assert_eq!(list_models(&openai(&server.root)).await.unwrap(), ["a", "b"]);
+        let req = server.request(0);
+        assert!(req.starts_with("GET /v1/models "), "{req}");
+        assert!(!req.to_lowercase().contains("authorization:"));
+        let keyed = LlmProfile { api_key: "k2".into(), ..openai(&server.root) };
+        list_models(&keyed).await.unwrap();
+        assert!(server.request(1).to_lowercase().contains("authorization: bearer k2"));
+
+        let profile = LlmProfile { workspace_id: Some("ws".into()), ..claude(&server.root) };
+        assert_eq!(list_models(&profile).await.unwrap(), ["a", "b"]);
+        let req = server.request(2).to_lowercase();
+        assert!(req.starts_with("get /v1/models "), "{req}");
+        assert!(req.contains("x-api-key: sk-test") && req.contains("anthropic-workspace-id: ws") && req.contains("anthropic-version"));
+        list_models(&claude(&server.root)).await.unwrap();
+        assert!(!server.request(3).to_lowercase().contains("anthropic-workspace-id"));
+
+        let server = fake(200, "{}").await;
+        assert!(list_models(&openai(&server.root)).await.unwrap().is_empty());
+    }
+
+    #[test]
+    fn presets_are_sane() {
+        let ps = presets();
+        let mut ids: Vec<&str> = ps.iter().map(|p| p.id.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), ps.len(), "unique ids");
+        for p in &ps {
+            assert!(p.api_key.is_empty(), "{}: presets ship without keys", p.id);
+            assert!(p.base_url.starts_with("http"), "{}", p.id);
+            assert!(!p.name.is_empty());
+            assert_eq!(p.timeout_secs, 45);
+            assert_eq!(p.workspace_id, None);
+            assert_eq!(p.effort.is_some(), p.kind == ProviderKind::Anthropic, "{}: effort is Claude-only", p.id);
+        }
+        assert_eq!(ps[0].kind, ProviderKind::Anthropic);
+        assert!(ps[1..].iter().all(|p| p.kind == ProviderKind::OpenAiCompatible));
+        assert!(ps.iter().filter(|p| p.kind == ProviderKind::OpenAiCompatible).all(|p| !p.base_url.ends_with('/')));
+        // Profiles saved by older versions omit the optional fields.
+        let p: LlmProfile = serde_json::from_value(json!({
+            "id": "x", "name": "X", "kind": "openAiCompatible", "baseUrl": "http://h/v1", "model": "m"
+        }))
+        .unwrap();
+        assert_eq!((p.api_key.as_str(), p.effort, p.workspace_id, p.timeout_secs), ("", None, None, 45));
+        assert_eq!(serde_json::to_value(ProviderKind::Anthropic).unwrap(), "anthropic");
+    }
+
+    #[test]
+    fn prompt_numbers_every_option() {
+        let p = prompt(&ctx(3));
+        assert!(p.starts_with("规则：\n规则R\n\n局面：\n局面S\n\n可选动作：\n"));
+        assert!(p.contains("0. opt0\n1. opt1\n2. opt2\n"));
+        assert!(p.ends_with("请选择一个编号。"));
+    }
+
+    #[test]
+    fn parse_choice_edge_cases() {
+        // Prose around JSON, nested objects, a first object that is out of range.
+        let c = parse_choice(r#"我想想 {"x": {"y": 1}} 然后 {"choice": 7} 最后 {"choice": 2, "reason": "r"}"#, 3).unwrap();
+        assert_eq!((c.index, c.reason.as_str()), (2, "r"));
+        // Broken JSON falls back to the first in-range number.
+        let c = parse_choice(r#"{"choice": 1,, } so 1"#, 3).unwrap();
+        assert_eq!(c.index, 1);
+        assert_eq!(parse_choice("} stray brace, pick 0", 2).unwrap().index, 0);
+        assert_eq!(parse_choice(r#"{"choice": " 2 "}"#, 3).unwrap().index, 2);
+        assert_eq!(parse_choice(r#"{"choice": -1} 9 then 1"#, 3).unwrap().index, 1);
+        assert!(matches!(parse_choice("no digits here", 3), Err(LlmError::Unparseable(_))));
+        assert!(parse_choice("", 3).is_err());
+        assert!(parse_choice("0", 0).is_err(), "no options → nothing is valid");
+        let long = "x".repeat(1000);
+        let Err(LlmError::Unparseable(t)) = parse_choice(&long, 2) else { panic!() };
+        assert_eq!(t.len(), 200, "error text is truncated");
+        let e = LlmError::Refusal;
+        assert_eq!(e.to_string(), "model declined the request");
     }
 }

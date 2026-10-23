@@ -238,4 +238,44 @@ mod tests {
         assert_eq!(hand, cards("KH AS"));
         assert!(!remove_cards(&mut hand, &cards("BJ")));
     }
+
+    #[test]
+    fn parse_errors() {
+        for bad in ["", "A", "ASX", "1S", "AX", "LJJ", "aS", "XJ", "AJ", "10S"] {
+            let e = bad.parse::<Card>().unwrap_err();
+            assert_eq!(e.0, bad);
+            assert!(e.to_string().contains("invalid card code"));
+        }
+        assert!(serde_json::from_str::<Card>("\"ZZ\"").is_err());
+        assert!(serde_json::from_str::<Card>("17").is_err());
+        assert_eq!(serde_json::from_str::<Vec<Card>>("[\"LJ\",\"BJ\",\"TD\"]").unwrap(), cards("LJ BJ TD"));
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid card code")]
+    fn cards_panics_on_bad_input() {
+        cards("AS QQ");
+    }
+
+    #[test]
+    fn display_and_helpers() {
+        assert_eq!(format!("{:?}", cards("AS LJ BJ 2C")), "[AS, LJ, BJ, 2C]");
+        assert_eq!(Card::rank_char(1), '?');
+        assert_eq!(Card::rank_char(15), '?');
+        assert_eq!(Card::rank_char(TEN), 'T');
+        assert_eq!(Suit::Joker.to_char(), 'J');
+        assert_eq!(Suit::STANDARD.map(Suit::to_char), ['S', 'H', 'C', 'D']);
+        assert!(Card::BIG_JOKER.is_joker() && !Card::new(ACE, Suit::Spades).is_joker());
+        assert_eq!(Card::new(QUEEN, Suit::Hearts).to_string(), "QH");
+        assert_eq!(Card::new(KING, Suit::Clubs).to_string(), "KC");
+        assert_eq!(Card::new(JACK, Suit::Diamonds).to_string(), "JD");
+        assert_eq!(build_deck(1, false).len(), 52);
+        assert_eq!(build_deck(0, true).len(), 0);
+        assert!(contains_all(&[], &[]));
+        assert!(!contains_all(&[], &cards("AS")));
+        let mut hand = cards("3S");
+        assert!(remove_cards(&mut hand, &[]));
+        assert!(remove_cards(&mut hand, &cards("3S")));
+        assert!(hand.is_empty());
+    }
 }

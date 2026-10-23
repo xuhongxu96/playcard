@@ -461,4 +461,335 @@ mod tests {
         assert!(finished, "match should finish");
         while local.rx.try_recv().is_ok() {}
     }
+
+    fn quiet(name: &str) -> HostConfig {
+        let mut cfg = HostConfig::new(name);
+        cfg.advertise = false;
+        cfg.bot_delay = Duration::ZERO;
+        cfg
+    }
+
+    async fn http_get(port: u16, path: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut sock = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        sock.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut out = String::new();
+        sock.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+    async fn ws_connect(port: u16) -> Ws {
+        tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws")).await.unwrap().0
+    }
+
+    async fn ws_send(ws: &mut Ws, m: &ClientMsg) {
+        ws.send(TMsg::Text(serde_json::to_string(m).unwrap().into())).await.unwrap();
+    }
+
+    /// The next server message matching `pred` (other messages are skipped).
+    async fn ws_until(ws: &mut Ws, mut pred: impl FnMut(&ServerMsg) -> bool) -> ServerMsg {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match ws.next().await {
+                    Some(Ok(TMsg::Text(t))) => {
+                        let m: ServerMsg = serde_json::from_str(&t).unwrap();
+                        if pred(&m) {
+                            return m;
+                        }
+                    }
+                    Some(Ok(_)) => {}
+                    other => panic!("socket ended: {other:?}"),
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for a server message")
+    }
+
+    async fn local_until(c: &mut LocalClient, mut pred: impl FnMut(&ServerMsg) -> bool) -> ServerMsg {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let m = c.rx.recv().await.expect("room closed");
+                if pred(&m) {
+                    return m;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for a server message")
+    }
+
+    fn hello(name: &str, token: Option<String>) -> ClientMsg {
+        ClientMsg::Hello { name: name.into(), token, version: PROTOCOL_VERSION }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn websocket_ignores_bad_messages_and_resumes_after_reconnect() {
+        let host = start_host(quiet("ws")).await.unwrap();
+        let mut local = host.local_client();
+        local.send(hello("房主", Some(host.token.clone())));
+        local_until(&mut local, |m| matches!(m, ServerMsg::Welcome { host: true, .. })).await;
+        // Seat 1 is a human seat for the guest; the local client also has a sender handle.
+        local.sender().send(ClientMsg::SetSeat { seat: 1, kind: SeatKind::Human });
+
+        let mut ws = ws_connect(host.port).await;
+        // Garbage, binary and ping frames are ignored; the connection stays usable.
+        ws.send(TMsg::Text("not json".into())).await.unwrap();
+        ws.send(TMsg::Text(r#"{"type":"noSuchMessage"}"#.into())).await.unwrap();
+        ws.send(TMsg::Binary(vec![1, 2, 3].into())).await.unwrap();
+        ws.send(TMsg::Ping(vec![9].into())).await.unwrap();
+        ws_send(&mut ws, &hello("客人", None)).await;
+        let ServerMsg::Welcome { token, host: false, client, .. } = ws_until(&mut ws, |m| matches!(m, ServerMsg::Welcome { .. })).await else {
+            panic!()
+        };
+        assert!(client > 1_000_000, "socket clients get their own id range");
+        ws_send(&mut ws, &ClientMsg::TakeSeat { seat: 1 }).await;
+        ws_send(&mut ws, &ClientMsg::Ping { t: 3.0 }).await;
+        assert!(matches!(ws_until(&mut ws, |m| matches!(m, ServerMsg::Pong { .. })).await, ServerMsg::Pong { t } if t == 3.0));
+
+        // Closing the socket disconnects the client (the lobby seat is freed).
+        ws.close(None).await.unwrap();
+        local_until(&mut local, |m| match m {
+            ServerMsg::Room { room } => room.clients.iter().any(|c| c.id == client && !c.connected) && room.seats[1].occupant.is_none(),
+            _ => false,
+        })
+        .await;
+
+        // A new socket with the token resumes the identity.
+        let mut ws = ws_connect(host.port).await;
+        ws_send(&mut ws, &hello("客人", Some(token.clone()))).await;
+        let ServerMsg::Welcome { token: again, client: id2, .. } = ws_until(&mut ws, |m| matches!(m, ServerMsg::Welcome { .. })).await else {
+            panic!()
+        };
+        assert_eq!(again, token);
+        assert_ne!(id2, client);
+        // Dropping the socket without a close frame also counts as a disconnect.
+        drop(ws);
+        local_until(&mut local, |m| match m {
+            ServerMsg::Room { room } => room.clients.iter().any(|c| c.id == id2 && !c.connected),
+            _ => false,
+        })
+        .await;
+        // Dropping the local client disconnects it too; the room keeps going.
+        drop(local);
+        let mut other = host.local_client();
+        other.send(hello("后来者", None));
+        let ServerMsg::Room { room } = local_until(&mut other, |m| matches!(m, ServerMsg::Room { .. })).await else { panic!() };
+        assert!(room.clients.iter().any(|c| c.name == "房主" && !c.connected));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn serves_a_web_root_directory_with_index_fallback() {
+        let dir = std::env::temp_dir().join(format!("pc-net-web-{}", random_token()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        std::fs::write(dir.join("index.html"), "<html>root index</html>").unwrap();
+        std::fs::write(dir.join("assets/app.js"), "let x = 1;").unwrap();
+        let mut cfg = quiet("web");
+        cfg.web_root = Some(dir.clone());
+        // web_root wins over embedded assets.
+        cfg.assets = Some(Arc::new(|_: &str| Some((b"embedded".to_vec(), "text/plain".into()))));
+        let host = start_host(cfg).await.unwrap();
+        let js = http_get(host.port, "/assets/app.js").await;
+        assert!(js.starts_with("HTTP/1.1 200") && js.contains("let x = 1;"), "{js}");
+        assert!(http_get(host.port, "/").await.contains("root index"));
+        assert!(http_get(host.port, "/join/room").await.contains("root index"), "SPA fallback");
+        let info = http_get(host.port, "/api/info").await;
+        let body: Value = serde_json::from_str(&info[info.find("\r\n\r\n").unwrap() + 4..]).unwrap();
+        assert_eq!(body, json!({"playcard": PROTOCOL_VERSION, "room": "web"}));
+        assert!(info.to_lowercase().contains("access-control-allow-origin: *"), "CORS is open for the web client");
+        host.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embedded_assets_without_an_index_are_404_and_no_web_client_at_all() {
+        let mut cfg = quiet("assets404");
+        cfg.assets = Some(Arc::new(|path: &str| (path == "a.css").then(|| (b"body{}".to_vec(), "text/css".into()))));
+        let host = start_host(cfg).await.unwrap();
+        let css = http_get(host.port, "/a.css").await;
+        assert!(css.contains("text/css") && css.contains("body{}"), "{css}");
+        assert!(http_get(host.port, "/missing").await.starts_with("HTTP/1.1 404"));
+        drop(host);
+
+        let host = start_host(quiet("bare")).await.unwrap();
+        assert!(http_get(host.port, "/").await.starts_with("HTTP/1.1 404"));
+        assert!(http_get(host.port, "/api/info").await.contains("\"room\":\"bare\""));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn host_addresses_and_urls() {
+        let addrs = lan_addrs();
+        assert!(addrs.iter().all(|ip| ip.is_ipv4() && !ip.is_loopback()), "{addrs:?}");
+        assert!(addrs.windows(2).all(|w| w[0] < w[1]), "sorted and unique");
+        let host = start_host(quiet("urls")).await.unwrap();
+        assert_ne!(host.port, 0);
+        assert_eq!(host.addrs, addrs);
+        assert_eq!(host.urls(), addrs.iter().map(|ip| format!("http://{ip}:{}/", host.port)).collect::<Vec<_>>());
+        // A fixed port that is already taken is an error, not a panic.
+        let mut cfg = quiet("clash");
+        cfg.port = host.port;
+        let e = start_host(cfg).await.err().expect("port in use");
+        assert!(matches!(e, HostError::Io(_)) && e.to_string().starts_with("io: "), "{e}");
+        assert_eq!(HostError::Mdns("x".into()).to_string(), "mdns: x");
+        assert_eq!(random_token().len(), 16);
+        assert_ne!(random_token(), random_token());
+        let cfg = HostConfig::new("defaults");
+        assert!(cfg.advertise && cfg.port == 0 && cfg.web_root.is_none() && cfg.assets.is_none());
+        assert_eq!(cfg.host_token.len(), 16);
+    }
+
+    /// A bot job for seat 0 of a fresh 争上游 match whose seat 0 is `kind`.
+    fn job_for(kind: SeatKind) -> BotJob {
+        let mut room = Room::new("j", "h", 3);
+        let mut jobs = Vec::new();
+        for i in [
+            Input::Connected(1),
+            Input::Message(1, hello("h", Some("h".into()))),
+            Input::Message(1, ClientMsg::Configure { game: "zhengshangyou".into(), options: json!({"rounds": 1}), players: 3 }),
+            Input::Message(1, ClientMsg::SetSeat { seat: 0, kind: kind.clone() }),
+            Input::Message(1, ClientMsg::SetSeat { seat: 1, kind: kind.clone() }),
+            Input::Message(1, ClientMsg::SetSeat { seat: 2, kind }),
+            Input::Message(1, ClientMsg::Start),
+        ] {
+            for o in room.handle(i) {
+                if let Output::RunBot(j) = o {
+                    jobs.push(j);
+                }
+            }
+        }
+        assert_eq!(jobs.len(), 1);
+        jobs.remove(0)
+    }
+
+    fn is_legal(job: &BotJob, action: &Value) -> bool {
+        let plugin = pc_games::plugin(&job.game).unwrap();
+        // Legal iff it is one of the moves the game offers this seat.
+        let ctx = plugin.llm_context(&job.view, job.seat).unwrap().unwrap();
+        ctx.options.iter().any(|o| o.action == *action)
+    }
+
+    async fn bot_result(job: BotJob, delay: Duration, profiles: Profiles) -> Value {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let j = job.job;
+        run_bot(job, tx, delay, profiles).await;
+        match rx.recv().await {
+            Some(Cmd::Input(Input::BotDone { job, action, .. })) => {
+                assert_eq!(job, j);
+                action
+            }
+            _ => panic!("expected a bot result"),
+        }
+    }
+
+    /// One-request-at-a-time fake HTTP server answering with `status` and `body`.
+    async fn fake_llm(status: u16, body: String) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 65536];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        format!("http://{addr}/v1")
+    }
+
+    fn profiles_with(base: &str) -> Profiles {
+        let profile = LlmProfile { base_url: base.into(), model: "m".into(), ..pc_llm::presets()[2].clone() };
+        Arc::new(RwLock::new(HashMap::from([("fake".to_string(), profile)])))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llm_seats_use_the_model_and_fall_back_to_the_local_bot() {
+        let llm = SeatKind::Llm { profile: "fake".into(), fallback: Level::Easy };
+        let job = job_for(llm.clone());
+        let options = pc_games::plugin(&job.game).unwrap().llm_context(&job.view, job.seat).unwrap().unwrap().options;
+        assert!(options.len() > 2);
+
+        // The model's pick is played.
+        let base = fake_llm(200, json!({"choices": [{"message": {"content": "{\"choice\": 2}"}}]}).to_string()).await;
+        assert_eq!(bot_result(job.clone(), Duration::ZERO, profiles_with(&base)).await, options[2].action);
+
+        // Provider error, unparseable answer, missing profile → a legal local move.
+        let base = fake_llm(500, "{}".into()).await;
+        assert!(is_legal(&job, &bot_result(job.clone(), Duration::ZERO, profiles_with(&base)).await));
+        let base = fake_llm(200, json!({"choices": [{"message": {"content": "no idea"}}]}).to_string()).await;
+        assert!(is_legal(&job, &bot_result(job.clone(), Duration::ZERO, profiles_with(&base)).await));
+        let missing = Arc::new(RwLock::new(HashMap::new()));
+        assert!(is_legal(&job, &bot_result(job.clone(), Duration::ZERO, missing.clone()).await));
+
+        // Plain bots and dropped humans are played locally.
+        let bot = job_for(SeatKind::Bot { level: Level::Hard });
+        assert!(is_legal(&bot, &bot_result(bot.clone(), Duration::ZERO, missing.clone()).await));
+        let human = BotJob { kind: SeatKind::Human, ..bot.clone() };
+        assert!(is_legal(&human, &bot_result(human.clone(), Duration::ZERO, missing.clone()).await));
+
+        // A job for an unknown game yields a null action instead of killing the room.
+        let broken = BotJob { game: "no-such-game".into(), ..job.clone() };
+        assert_eq!(bot_result(broken, Duration::ZERO, missing.clone()).await, Value::Null);
+
+        // The bot delay and the job's pause are both waited out.
+        let paused = BotJob { pause_ms: 60, ..bot.clone() };
+        let t = std::time::Instant::now();
+        bot_result(paused, Duration::from_millis(40), missing).await;
+        assert!(t.elapsed() >= Duration::from_millis(100), "{:?}", t.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn llm_seat_with_a_broken_provider_still_finishes_the_match() {
+        let mut cfg = quiet("llm");
+        cfg.profiles = profiles_with(&fake_llm(503, "overloaded".into()).await);
+        let host = start_host(cfg).await.unwrap();
+        let mut local = host.local_client();
+        local.send(hello("房主", Some(host.token.clone())));
+        local.send(ClientMsg::Configure { game: "zhengshangyou".into(), options: json!({"rounds": 1}), players: 3 });
+        for seat in 0..3 {
+            local.send(ClientMsg::SetSeat { seat, kind: SeatKind::Llm { profile: "fake".into(), fallback: Level::Normal } });
+        }
+        local.send(ClientMsg::Start);
+        let done = tokio::time::timeout(Duration::from_secs(20), local_until(&mut local, |m| matches!(m, ServerMsg::Game(u) if u.outcome.is_some()))).await;
+        assert!(done.is_ok(), "match with failing LLM seats never finished");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dropping_the_handle_stops_the_server() {
+        let host = start_host(quiet("drop")).await.unwrap();
+        let port = host.port;
+        assert!(http_get(port, "/api/info").await.contains("drop"));
+        let local = host.local_client();
+        let sender = local.sender();
+        drop(host);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_err(), "listener closed");
+        // Sending into a stopped room is a silent no-op.
+        sender.send(ClientMsg::Ping { t: 0.0 });
+        local.send(ClientMsg::Ping { t: 0.0 });
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn advertised_room_is_discovered() {
+        let mut cfg = HostConfig::new("发现我.test");
+        cfg.bot_delay = Duration::ZERO;
+        let host = start_host(cfg).await.unwrap();
+        if host.mdns.is_none() || host.addrs.is_empty() {
+            eprintln!("SKIP advertised_room_is_discovered: mDNS unavailable here (no daemon or no LAN address)");
+            return;
+        }
+        let found = discover(Duration::from_secs(3)).await;
+        let Some(room) = found.iter().find(|r| r.port == host.port) else {
+            eprintln!("SKIP advertised_room_is_discovered: multicast did not loop back ({found:?})");
+            return;
+        };
+        assert_eq!(room.name, "发现我.test", "the room property keeps the full name (dots included)");
+        assert!(room.addrs.iter().all(IpAddr::is_ipv4));
+        assert!(room.addrs.iter().any(|a| host.addrs.contains(a)), "{room:?} vs {:?}", host.addrs);
+    }
 }

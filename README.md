@@ -60,10 +60,22 @@ cargo run --release -p pc-server -- --port 7878 --web apps/client/dist
 # 打印「加入」链接和带 host token 的「房主」链接
 ```
 
-测试与 AI 擂台：
+测试：
 
 ```bash
-cargo test --workspace
+cargo test                                   # Rust：规则、AI、房间、联机、大模型（含随机对局压力测试）
+cargo llvm-cov --summary-only                # Rust 覆盖率（需 cargo install cargo-llvm-cov）
+pnpm --filter client test                    # 前端单元/整页测试（jsdom，内嵌真实的 Rust WASM 引擎）
+pnpm --filter client test:coverage           # 前端覆盖率
+pnpm --filter client test:e2e                # Playwright：Chromium / WebKit / 手机，生产构建 + 局域网主机
+```
+
+- **前端整页测试**：直接在测试进程里运行 Rust 房间和 AI，像用户一样点完整局。
+- **E2E 测试**：任何页面报错、控制台错误或后台线程报错都会让测试失败；并检查离开牌桌后不再有声音。
+
+AI 擂台：
+
+```bash
 cargo run --release -p pc-games --bin arena -- guandan hard normal 20
 cargo run --release -p pc-games --bin arena -- zhengshangyou master normal 10
 ```

@@ -11,3 +11,6 @@ pc-game-zhengshangyou.workspace = true
 pc-game-guandan.workspace = true
 pc-game-holdem.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

@@ -10,7 +10,8 @@ let botDelay = 650
 const queue: Array<() => void> = []
 let busy = false
 
-type Job = { job: number; seat: number; kind: { type: string }; pauseMs?: number; pause_ms?: number }
+// `pause_ms` asks for a wait so clients can finish an animation (掼蛋 进贡/还贡).
+type Job = { job: number; seat: number; kind: { type: string }; pause_ms?: number }
 type Out = { type: 'send'; client: number; msg: unknown } | { type: 'bot'; job: Job }
 
 function handle(json: string) {

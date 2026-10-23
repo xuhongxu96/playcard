@@ -148,4 +148,45 @@ mod tests {
         assert_eq!(e("AS AD 9C 8H 7S 2C 3D"), e("AH AC 9D 8S 7D 2S 4D"), "only best five count");
         assert!(e("2S 2D 2C 3H 3S") > e("AS KS QS JS 9S"), "full house beats flush");
     }
+
+    #[test]
+    fn edge_cases() {
+        let e = |s: &str| evaluate(&cards(s));
+        // Quads take the best remaining kicker, even from a pair.
+        assert_eq!(e("9S 9H 9D 9C KS KD 2C"), pack(QUADS, &[9, 13]));
+        // Two sets: the higher is the trips, the lower fills the house.
+        assert_eq!(e("AS AD AC KS KD KC QS"), pack(FULL_HOUSE, &[14, 13]));
+        assert_eq!(e("2S 2D 2C KS KD KC QS QH"), pack(FULL_HOUSE, &[13, 12]));
+        // Three pairs: the best two plus the best kicker (here the third pair).
+        assert_eq!(e("AS AD KS KD QS QD 2C"), pack(TWO_PAIR, &[14, 13, 12]));
+        // A flush beats a straight made from the same cards.
+        assert_eq!(category(e("9S 8S 7S 6S 2S 5D")), FLUSH);
+        assert_eq!(e("AS KS 9S 7S 5S 3S 2S"), pack(FLUSH, &[14, 13, 9, 7, 5]), "best five of six suited");
+        // Six in a row: the higher straight.
+        assert_eq!(e("4S 5D 6C 7H 8S 9D"), pack(STRAIGHT, &[9]));
+        assert_eq!(e("AS 2D 3C 4H 5S 6D"), pack(STRAIGHT, &[6]));
+        // Straight flush outranks quads present in the same seven.
+        assert_eq!(category(e("5H 6H 7H 8H 9H 9S 9D 9C")), STRAIGHT_FLUSH);
+        assert!(e("AH 2H 3H 4H 5H") < e("2H 3H 4H 5H 6H"));
+        // Trips kickers.
+        assert_eq!(e("7S 7H 7D AS 2C 3D 9H"), pack(TRIPS, &[7, 14, 9]));
+        assert_eq!(e("7S 2H 4D 9S JC"), pack(HIGH_CARD, &[11, 9, 7, 4, 2]));
+        assert!(e("KS QD 9C 7H 5S") > e("KS QD 9C 7H 4S"));
+    }
+
+    #[test]
+    fn names() {
+        let n = |s: &str| category_name_zh(evaluate(&cards(s)));
+        assert_eq!(n("AS KS QS JS TS"), "皇家同花顺");
+        assert_eq!(n("9S KS QS JS TS"), "同花顺");
+        assert_eq!(n("9S 9H 9D 9C 2S"), "四条");
+        assert_eq!(n("9S 9H 9D 2C 2S"), "葫芦");
+        assert_eq!(n("AS 9S 7S 4S 2S"), "同花");
+        assert_eq!(n("AS 2D 3C 4H 5S"), "顺子");
+        assert_eq!(n("9S 9H 9D 2C 5S"), "三条");
+        assert_eq!(n("9S 9H 2D 2C 5S"), "两对");
+        assert_eq!(n("9S 9H 2D 3C 5S"), "一对");
+        assert_eq!(n("9S KH 2D 3C 5S"), "高牌");
+        assert_eq!(category_name_zh(0), "高牌");
+    }
 }
