@@ -49,7 +49,8 @@ pnpm types         # 从 Rust 重新生成 apps/client/src/generated/*.ts
 pnpm dev           # 浏览器打开 http://localhost:5173
 pnpm tauri dev     # 桌面 App
 pnpm tauri android init && pnpm tauri android dev   # Android
-pnpm tauri ios init && pnpm tauri ios dev           # iOS（需 Xcode）
+pnpm tauri ios init && pnpm tauri ios dev           # iOS 模拟器调试（需 Xcode）
+pnpm tauri ios build --target aarch64-sim           # iOS 模拟器 Release 包
 ```
 
 无界面主机：
@@ -122,5 +123,5 @@ API Key 的存放位置：
 ## 已知限制
 
 - **Android**：多播锁插件（`apps/client/src-tauri/plugins/multicast`）已经写好，但这台开发机没有 Android SDK，还没有编译和真机验证。
-- **iOS**：已配置 `Info.ios.plist`（本地网络权限和 Bonjour 服务声明），但还没有在模拟器或真机上运行过。需要先安装 xcodegen、CocoaPods 和 iOS 模拟器运行时。
+- **iOS**：已在 Xcode 26.2 / iOS 26.2 模拟器上构建并运行验证（`pnpm tauri ios build --target aarch64-sim`）。真机安装需要 Apple 开发团队和签名证书（`bundle.iOS.developmentTeam` 或 `APPLE_DEVELOPMENT_TEAM`）。需要 xcodegen、CocoaPods 和 iOS 模拟器运行时。Tauri 2.12 在 iOS 上按安全区尺寸创建 WebView，`src-tauri/src/lib.rs` 的启动修正让它铺满窗口，安全区由 CSS `env(safe-area-inset-*)` 处理。
 - **掼蛋 AI**：大师相对普通只有小幅优势，统计上还不显著。要进一步提升，需要更深的改进，例如根据对手「不出」等行为推断手牌、学习型评估函数。

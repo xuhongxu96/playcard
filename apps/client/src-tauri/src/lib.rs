@@ -179,11 +179,53 @@ fn llm_get_profiles(state: State<'_, AppState>) -> Vec<LlmProfile> {
     state.profiles.read().unwrap().values().cloned().collect()
 }
 
+/// iOS sizes a Tauri webview from the window's safe area, then adds it at the
+/// top-left of the window. That leaves a dead strip above the home indicator
+/// and lets WKWebView add its own safe-area content inset. Make the webview fill
+/// the whole window and handle safe areas in CSS instead (`env(safe-area-inset-*)`).
+#[cfg(target_os = "ios")]
+fn fix_ios_webview(app: &tauri::AppHandle) {
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSRect;
+    use objc2_ui_kit::{UIScrollView, UIScrollViewContentInsetAdjustmentBehavior};
+
+    let Some(window) = app.get_webview_window("main") else { return };
+    let _ = window.with_webview(|platform| {
+        let webview = platform.inner() as *mut AnyObject;
+        if webview.is_null() {
+            return;
+        }
+        unsafe {
+            let parent: *mut AnyObject = objc2::msg_send![webview, superview];
+            if !parent.is_null() {
+                let bounds: NSRect = objc2::msg_send![parent, bounds];
+                let _: () = objc2::msg_send![webview, setFrame: bounds];
+            }
+            let scroll: *mut UIScrollView = objc2::msg_send![webview, scrollView];
+            if !scroll.is_null() {
+                (*scroll).setContentInsetAdjustmentBehavior(UIScrollViewContentInsetAdjustmentBehavior::Never);
+            }
+        }
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_multicast::init())
         .setup(|app| {
+            #[cfg(target_os = "ios")]
+            {
+                // The first layout pass may still use the safe-area frame; reapply
+                // once the window has been attached and sized.
+                fix_ios_webview(app.handle());
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(600)).await;
+                    let h = handle.clone();
+                    let _ = handle.run_on_main_thread(move || fix_ios_webview(&h));
+                });
+            }
             let profiles: HashMap<String, LlmProfile> =
                 read_profiles(app.handle()).into_iter().map(|p| (p.id.clone(), p)).collect();
             app.manage(AppState { host: Mutex::new(None), profiles: Arc::new(RwLock::new(profiles)) });

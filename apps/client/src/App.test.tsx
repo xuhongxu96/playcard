@@ -39,7 +39,13 @@ async function playUntil(done: () => boolean, policy: () => Promise<boolean>, ma
 
 describe('德州扑克', () => {
   it('跟注 / 过牌 / 加注 / 弃牌 / 全下 all work and the game keeps running', async () => {
-    await startGame('德州扑克')
+    await startGame('德州扑克', async () => {
+      // A deep cash-game stack keeps this deterministic seed from busting the
+      // human before the call / raise / fold paths are exercised.
+      await click(screen.getByRole('radio', { name: '现金局' }))
+      const spin = screen.getAllByRole('spinbutton')
+      await act(() => void fireEvent.change(spin[0], { target: { value: '100000' } }))
+    })
     let calls = 0
     let raises = 0
     let folds = 0

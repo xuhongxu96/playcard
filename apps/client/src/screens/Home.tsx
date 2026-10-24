@@ -43,7 +43,7 @@ export function Home({
   return (
     <div className="screen">
       <div style={{ maxWidth: 1080, margin: '0 auto' }} className="col">
-        <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+        <div className="row wrap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
           <div className="row" style={{ gap: 12 }}>
             <img src="/icon.svg" width={44} height={44} alt="" />
             <div>
@@ -53,7 +53,7 @@ export function Home({
               </div>
             </div>
           </div>
-          <div className="row" style={{ gap: 4 }}>
+          <div className="row wrap" style={{ gap: 4 }}>
             <button className="btn ghost" onClick={onRules}>
               📖 {t('规则')}
             </button>

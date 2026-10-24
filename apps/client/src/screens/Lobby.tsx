@@ -182,7 +182,7 @@ function Invite({ urls }: { urls: string[] }) {
 
 export function Lobby() {
   const t = useT()
-  const room = useSession((s) => s.room)!
+  const room = useSession((s) => s.room)
   const isHost = useSession((s) => s.isHost)
   const client = useSession((s) => s.client)
   const mode = useSession((s) => s.mode)
@@ -190,6 +190,7 @@ export function Lobby() {
   const send = useSession((s) => s.send)
   const leave = useSession((s) => s.leave)
   const profiles = useSettings((s) => s.profiles)
+  if (!room) return null
   const games = isWasmLoaded() ? catalog() : []
   const meta = room.game
   const counts = Array.from({ length: meta.maxPlayers - meta.minPlayers + 1 }, (_, i) => meta.minPlayers + i)
