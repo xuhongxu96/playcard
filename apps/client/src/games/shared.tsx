@@ -115,17 +115,26 @@ export function seatAvatar(room: RoomInfo, s: number): string {
 type T = ReturnType<typeof useT>
 
 /** Human-readable description of any game action (hints, replays, coach). */
+const SUIT: Record<string, string> = { S: '♠', H: '♥', C: '♣', D: '♦' }
+
+/** "TS" → "10♠", "LJ" → 小王: card codes as players read them. */
+export function cardText(t: T, code: string): string {
+  if (code === 'LJ') return t('小王')
+  if (code === 'BJ') return t('大王')
+  return `${code[0] === 'T' ? '10' : code[0]}${SUIT[code[1]] ?? code[1]}`
+}
+
 export function actionText(t: T, game: string, a: unknown): string {
   const x = a as { type: string; combo?: Combo; card?: string; points?: number; to?: number }
   switch (x.type) {
     case 'play':
-      return x.combo ? `${comboName(t, game, x.combo)} ${x.combo.cards.join(' ')}` : t('出牌')
+      return x.combo ? `${comboName(t, game, x.combo)} ${x.combo.cards.map((c) => cardText(t, c)).join(' ')}` : t('出牌')
     case 'pass':
       return t('不出')
     case 'tribute':
-      return `${t('进贡')} ${x.card}`
+      return `${t('进贡')} ${cardText(t, x.card ?? '')}`
     case 'return':
-      return `${t('还贡')} ${x.card}`
+      return `${t('还贡')} ${cardText(t, x.card ?? '')}`
     case 'bid':
       return x.points ? t('{n} 分', { n: x.points }) : t('不叫')
     case 'fold':

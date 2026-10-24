@@ -19,6 +19,29 @@ pub fn rng_from_seed(seed: u64) -> Rng {
     Rng::seed_from_u64(seed)
 }
 
+/// Choose an index with the same RNG width on native and wasm32.
+///
+/// Sampling `usize` directly consumes 32 random bits on wasm32 and 64 bits on
+/// 64-bit native targets. Replays therefore diverge even when they use the
+/// same seed. `u64` preserves the existing 64-bit native sequence.
+pub fn random_index(rng: &mut Rng, upper: usize) -> usize {
+    assert!(upper > 0, "cannot sample an empty range");
+    rand::Rng::gen_range(rng, 0u64..upper as u64) as usize
+}
+
+/// Fisher–Yates shuffle with stable RNG consumption across native and wasm32.
+/// For card-sized slices this matches `rand 0.8`'s `SliceRandom::shuffle`.
+pub fn shuffle<T>(values: &mut [T], rng: &mut Rng) {
+    for i in (1..values.len()).rev() {
+        let j = if i < u32::MAX as usize {
+            rand::Rng::gen_range(rng, 0u32..=i as u32) as usize
+        } else {
+            random_index(rng, i + 1)
+        };
+        values.swap(i, j);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize, TS)]
 #[ts(export)]
 #[serde(tag = "kind", content = "message", rename_all = "camelCase")]
@@ -470,5 +493,34 @@ mod tests {
         let ctx = LlmContext { rules: "r".into(), situation: "s".into(), options: vec![LlmOption { label: "l".into(), action: Value::Null }] };
         let back: LlmContext = serde_json::from_value(serde_json::to_value(&ctx).unwrap()).unwrap();
         assert_eq!(back.options[0].label, "l");
+    }
+}
+
+#[cfg(test)]
+mod rng_compat_tests {
+    use super::{random_index, rng_from_seed, shuffle};
+    use rand::seq::SliceRandom;
+    use rand::Rng as _;
+
+    #[test]
+    fn random_index_preserves_the_native_u64_stream() {
+        for seed in 0..64 {
+            let (mut actual, mut native) = (rng_from_seed(seed), rng_from_seed(seed));
+            let expected = native.gen_range(0u64..6) as usize;
+            assert_eq!(random_index(&mut actual, 6), expected);
+            assert_eq!(actual.gen::<u64>(), native.gen::<u64>(), "seed {seed}");
+        }
+    }
+
+    #[test]
+    fn stable_shuffle_matches_rand_08_for_card_sized_slices() {
+        for seed in 0..32 {
+            let (mut actual_rng, mut rand_rng) = (rng_from_seed(seed), rng_from_seed(seed));
+            let (mut actual, mut rand_shuffle): (Vec<_>, Vec<_>) = ((0..54).collect(), (0..54).collect());
+            shuffle(&mut actual, &mut actual_rng);
+            rand_shuffle.shuffle(&mut rand_rng);
+            assert_eq!(actual, rand_shuffle, "shuffle differs for seed {seed}");
+            assert_eq!(actual_rng.gen::<u64>(), rand_rng.gen::<u64>(), "RNG stream differs for seed {seed}");
+        }
     }
 }

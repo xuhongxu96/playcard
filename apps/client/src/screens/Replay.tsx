@@ -6,7 +6,7 @@ import type { Combo } from '../generated/Combo'
 import type { GameUpdate } from '../generated/GameUpdate'
 import type { RoomInfo } from '../generated/RoomInfo'
 import { useT } from '../engine/i18n'
-import type { SavedReplay } from '../engine/replays'
+import { deleteReplay, type SavedReplay } from '../engine/replays'
 import { botSuggest, catalog, createReplayer, type Frame } from '../engine/wasm'
 import { ClimbingTable } from '../games/ClimbingTable'
 import { actionText } from '../games/shared'
@@ -27,17 +27,50 @@ function samePlay(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
+/** Continuing to the next deal / hand is not a decision worth reviewing. */
+const isDecision = (next: Frame['next'], seat: number) => next != null && next.seat === seat && (next.action as { type?: string }).type !== 'next'
+
 export function Replay({ saved, onBack }: { saved: SavedReplay; onBack: () => void }) {
+  const t = useT()
   // Create and free the WASM replayer in one effect (StrictMode-safe).
   const [replayer, setReplayer] = useState<ReturnType<typeof createReplayer> | null>(null)
+  const [failed, setFailed] = useState(false)
   useEffect(() => {
-    const r = createReplayer(saved.data)
+    let r: ReturnType<typeof createReplayer>
+    try {
+      r = createReplayer(saved.data)
+    } catch {
+      setFailed(true)
+      return
+    }
     setReplayer(r)
     return () => {
       setReplayer(null)
       r.free()
     }
   }, [saved])
+  if (failed)
+    return (
+      <div className="screen" style={{ display: 'grid', placeItems: 'center' }}>
+        <div className="panel col" style={{ padding: 20, maxWidth: 420, alignItems: 'center', textAlign: 'center' }}>
+          <div>{t('这份回放无法打开（数据可能损坏或与当前引擎不兼容）。')}</div>
+          <div className="row">
+            <button className="btn" onClick={onBack}>
+              ← {t('返回')}
+            </button>
+            <button
+              className="btn"
+              onClick={() => {
+                deleteReplay(saved.id)
+                onBack()
+              }}
+            >
+              {t('删除这份回放')}
+            </button>
+          </div>
+        </div>
+      </div>
+    )
   if (!replayer) return null
   return <ReplayView saved={saved} onBack={onBack} replayer={replayer} />
 }
@@ -53,7 +86,7 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
   const [analysis, setAnalysis] = useState<{ done: number; total: number; same: number } | null>(null)
   const analyze = () => {
     const mine: number[] = []
-    for (let p = 0; p < replayer.len; p++) if (replayer.frame(p, viewer).next?.seat === viewer) mine.push(p)
+    for (let p = 0; p < replayer.len; p++) if (isDecision(replayer.frame(p, viewer).next, viewer)) mine.push(p)
     let i = 0
     let same = 0
     setAnalysis({ done: 0, total: mine.length, same: 0 })
@@ -86,7 +119,7 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
   }, [playing, pos, replayer.len])
 
   // Review: what would the Master AI do at my decision?
-  const myDecision = frame.next && frame.next.seat === viewer
+  const myDecision = isDecision(frame.next, viewer)
   useEffect(() => {
     setSuggestion(null)
     if (!myDecision || playing) return
@@ -125,8 +158,7 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
   const nextMarker = replayer.markers.find((m) => m > pos) ?? replayer.len
   const nextMine = () => {
     for (let p = pos + 1; p < replayer.len; p++) {
-      const f = replayer.frame(p, viewer)
-      if (f.next?.seat === viewer) return p
+      if (isDecision(replayer.frame(p, viewer).next, viewer)) return p
     }
     return replayer.len
   }
@@ -155,13 +187,8 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
   const replay = { hands: frame.hands as CardCode[][], overlay }
 
   return (
-    <div style={{ position: 'absolute', inset: 0 }}>
-      {game === 'texas-holdem' ? (
-        <HoldemTable update={update} room={room} replay={replay} />
-      ) : (
-        <ClimbingTable update={update} room={room} replay={replay} />
-      )}
-      <div className="panel row wrap" style={{ position: 'absolute', top: 'calc(8px + var(--safe-t))', left: 10, right: 10, padding: '6px 10px', gap: 6, zIndex: 70 }}>
+    <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', background: 'var(--felt-3)' }}>
+      <div className="panel row wrap replay-bar" style={{ margin: 'calc(8px + var(--safe-t)) 10px 0', padding: '6px 10px', gap: 6, zIndex: 70 }}>
         <button className="btn small" onClick={onBack}>
           ← {t('返回')}
         </button>
@@ -216,6 +243,19 @@ function ReplayView({ saved, onBack, replayer }: { saved: SavedReplay; onBack: (
             </option>
           ))}
         </select>
+        {replayer.dropped > 0 && (
+          <span className="chip" role="status" style={{ color: 'var(--gold)' }}>
+            {t('这份回放与当前规则不兼容，只能播放前 {n} 步', { n: replayer.len })}
+          </span>
+        )}
+      </div>
+      {/* The table fills the space below the bar, so the bar never covers a seat. */}
+      <div className="replay-stage" style={{ position: 'relative', flex: 1, minHeight: 0 }}>
+        {game === 'texas-holdem' ? (
+          <HoldemTable update={update} room={room} replay={replay} />
+        ) : (
+          <ClimbingTable update={update} room={room} replay={replay} />
+        )}
       </div>
     </div>
   )

@@ -28,7 +28,7 @@ pub fn catalog() -> Vec<GameMeta> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pc_core::{rng_from_seed, GameSession, Level, RuleError};
+    use pc_core::{random_index, rng_from_seed, GameSession, Level, RuleError};
     use rand::Rng as _;
     use serde_json::{json, Value};
 
@@ -91,7 +91,7 @@ mod tests {
                         assert!(p.query(&view, &json!({"type": "??"})).is_err());
                         let _ = p.query(&view, &json!({"type": "hints"}));
                         if let Some(ctx) = p.llm_context(&view, seat).unwrap() {
-                            let pick = ctx.options[rng.gen_range(0..ctx.options.len())].action.clone();
+                            let pick = ctx.options[random_index(rng, ctx.options.len())].action.clone();
                             p.restore(&s.snapshot()).unwrap().apply(seat, &pick, &mut rng).unwrap();
                         }
                         // Snapshot / restore mid-match keeps playing identically.

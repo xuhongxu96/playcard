@@ -50,6 +50,8 @@ export function createReplayer(data: unknown) {
   const r = new w.Replayer(JSON.stringify(data))
   return {
     len: r.len(),
+    /** Recorded actions that could not be replayed under the current engine. */
+    dropped: r.dropped(),
     markers: JSON.parse(r.markers()) as number[],
     frame: (pos: number, viewer: number | null): Frame => JSON.parse(r.frame(pos, viewer ?? -1)),
     free: () => r.free(),

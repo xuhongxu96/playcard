@@ -4,8 +4,7 @@ pub mod bot;
 pub mod eval;
 
 use pc_core::card::build_deck;
-use pc_core::{illegal, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat};
-use rand::seq::SliceRandom;
+use pc_core::{illegal, random_index, shuffle, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ts_rs::TS;
@@ -312,7 +311,7 @@ fn start_hand(state: &mut State, rng: &mut Rng) -> Vec<Event> {
         state.blinds = (state.opts.small_blind * mul / 10, state.opts.big_blind * mul / 10);
     }
     let mut deck = build_deck(1, false);
-    deck.shuffle(rng);
+    shuffle(&mut deck, rng);
     for p in &mut state.players {
         p.busted = p.stack <= 0;
         p.bet = 0;
@@ -582,7 +581,7 @@ impl Game for Holdem {
         let mut state = State {
             opts: opts.clone(),
             players: vec![player; players],
-            button: rand::Rng::gen_range(rng, 0..players) as Seat,
+            button: random_index(rng, players) as Seat,
             deck: Vec::new(),
             board: Vec::new(),
             street: Street::Preflop,
@@ -944,7 +943,7 @@ mod fuzz {
                 options.push(Action::Raise { to: rng.gen_range(min..=l.max_raise_to) });
             }
         }
-        options[rng.gen_range(0..options.len())].clone()
+        options[random_index(rng, options.len())].clone()
     }
 
     #[test]

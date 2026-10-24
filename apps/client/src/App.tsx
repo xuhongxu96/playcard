@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { Component, useEffect, useState, type ReactNode } from 'react'
 import { useSession } from './engine/store'
 import { useSettings } from './engine/settings'
 import { servedByHost } from './engine/connection'
@@ -15,6 +15,37 @@ import { Rules } from './screens/Rules'
 import { Stats } from './screens/Stats'
 import { latest, listReplays, type SavedReplay } from './engine/replays'
 import { useT } from './engine/i18n'
+
+/** Last line of defence: a rendering bug shows a way back instead of a blank window. */
+export class ErrorBoundary extends Component<{ children: ReactNode; onReset: () => void; label: (k: string) => string }, { error: boolean }> {
+  state = { error: false }
+  static getDerivedStateFromError() {
+    return { error: true }
+  }
+  componentDidCatch(e: unknown) {
+    console.warn('render error', e)
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    const t = this.props.label
+    return (
+      <div className="screen" style={{ display: 'grid', placeItems: 'center' }}>
+        <div className="panel col" style={{ padding: 20, alignItems: 'center' }}>
+          <div>{t('出了点问题，这个页面无法显示。')}</div>
+          <button
+            className="btn primary"
+            onClick={() => {
+              this.setState({ error: false })
+              this.props.onReset()
+            }}
+          >
+            {t('回到首页')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+}
 
 type Page = 'home' | 'join' | 'settings' | 'host' | 'rules' | 'stats'
 
@@ -47,6 +78,7 @@ export function App() {
   const t = useT()
   const [ready, setReady] = useState(false)
   const [replay, setReplay] = useState<SavedReplay | null>(null)
+  const [replayError, setReplayError] = useState<string | null>(null)
   const [page, setPage] = useState<Page>('home')
   const mode = useSession((s) => s.mode)
   const status = useSession((s) => s.status)
@@ -60,7 +92,12 @@ export function App() {
   }, [theme])
 
   useEffect(() => {
-    void wasmReady().then(() => setReady(true))
+    void wasmReady()
+      .then(() => setReady(true))
+      .catch((error: unknown) => {
+        console.error('game engine failed to load', error)
+        setReplayError(error instanceof Error ? error.message : String(error))
+      })
     // A page served by a LAN host joins that host directly.
     void servedByHost().then((info) => {
       if (info) joinRemote(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`)
@@ -83,8 +120,9 @@ export function App() {
     body = <Replay saved={replay} onBack={() => setReplay(null)} />
   } else if (!ready) {
     body = (
-      <div className="screen" style={{ display: 'grid', placeItems: 'center' }}>
+      <div className="screen col" style={{ display: 'grid', placeItems: 'center', gap: 12 }}>
         <div className="muted">{t('加载中…')}</div>
+        {replayError && <div role="alert">{t('游戏引擎加载失败')}: {replayError}</div>}
       </div>
     )
   } else if (mode && room?.started && update) {
@@ -109,9 +147,16 @@ export function App() {
   else if (page === 'stats') body = <Stats onBack={() => setPage('home')} />
   else body = <Home onJoin={() => setPage('join')} onSettings={() => setPage('settings')} onHost={() => setPage('host')} onReplay={setReplay} onRules={() => setPage('rules')} onStats={() => setPage('stats')} />
 
+  const reset = () => {
+    setReplay(null)
+    setPage('home')
+    if (mode) useSession.getState().leave()
+  }
   return (
     <>
-      {body}
+      <ErrorBoundary key={replay?.id ?? page} onReset={reset} label={t}>
+        {body}
+      </ErrorBoundary>
       {mode && status === 'reconnecting' && room && (
         <div className="chip" style={{ position: 'fixed', bottom: 12, left: 12, zIndex: 999 }}>
           {t('正在重连…')}

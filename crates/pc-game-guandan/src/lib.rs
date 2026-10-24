@@ -15,9 +15,9 @@ use pc_climbing::{
 };
 use pc_core::card::{build_deck, ACE, BIG_JOKER};
 use pc_core::{
-    illegal, remove_cards, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat,
+    illegal, random_index, remove_cards, shuffle, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng,
+    RuleError, Seat,
 };
-use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -173,7 +173,7 @@ pub struct GuanDan;
 
 fn deal_hands(state: &mut State, rng: &mut Rng) {
     let mut deck = build_deck(2, true);
-    deck.shuffle(rng);
+    shuffle(&mut deck, rng);
     let hands: Vec<Vec<Card>> = deck.chunks(27).map(<[Card]>::to_vec).collect();
     state.trick = TrickPlay::new(hands, 0, true);
 }
@@ -187,7 +187,7 @@ fn start_deal(state: &mut State, rng: &mut Rng) -> Vec<Event> {
     let Some(prev) = state.last_result.clone().filter(|_| state.opts.tribute) else {
         let leader = match &state.last_result {
             Some(r) => r.ranking[0],
-            None => rand::Rng::gen_range(rng, 0..PLAYERS) as Seat,
+            None => random_index(rng, PLAYERS) as Seat,
         };
         begin_play(state, leader);
         return events;
@@ -793,7 +793,7 @@ mod fuzz {
     }
 
     fn random_action(view: &View, rng: &mut Rng) -> Action {
-        let pick = |v: &[Card], rng: &mut Rng| v[rng.gen_range(0..v.len())];
+        let pick = |v: &[Card], rng: &mut Rng| v[random_index(rng, v.len())];
         match view.phase {
             Phase::Tribute => Action::Tribute { card: pick(&view.tribute_options, rng) },
             Phase::Return => Action::Return { card: pick(&view.tribute_options, rng) },
@@ -809,7 +809,7 @@ mod fuzz {
                     }
                 }
                 assert!(!options.is_empty(), "no legal action when leading");
-                options[rng.gen_range(0..options.len())].clone()
+                options[random_index(rng, options.len())].clone()
             }
         }
     }
@@ -850,7 +850,7 @@ mod fuzz {
         if let Some(ctx) = GuanDan::llm_context(&view, seat) {
             assert!(!ctx.options.is_empty(), "{:?}", state.phase);
             if acting {
-                let o = &ctx.options[rng.gen_range(0..ctx.options.len())];
+                let o = &ctx.options[random_index(rng, ctx.options.len())];
                 let a: Action = serde_json::from_value(o.action.clone()).unwrap();
                 GuanDan::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("llm option {a:?}: {e}"));
             }

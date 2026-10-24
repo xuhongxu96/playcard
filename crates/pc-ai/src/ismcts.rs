@@ -7,7 +7,7 @@
 //!
 //! No wall-clock timing is used, so it behaves identically natively and in WASM.
 
-use pc_core::{Rng, Seat};
+use pc_core::{random_index, Rng, Seat};
 
 pub trait SearchGame {
     type State: Clone;
@@ -102,7 +102,7 @@ pub fn search_stats<G: SearchGame>(
                 .filter(|a| !children.iter().any(|&c| nodes[c].action.as_ref() == Some(*a) && nodes[c].actor == seat))
                 .collect();
             if !untried.is_empty() {
-                let a = untried[rand::Rng::gen_range(rng, 0..untried.len())].clone();
+                let a = untried[random_index(rng, untried.len())].clone();
                 G::apply(&mut state, seat, &a);
                 nodes.push(Node { action: Some(a), actor: seat, visits: 0.0, reward: 0.0, avail: 0.0, children: vec![] });
                 let id = nodes.len() - 1;

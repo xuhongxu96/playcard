@@ -8,7 +8,7 @@
 use std::sync::OnceLock;
 
 use pc_core::card::build_deck;
-use pc_core::{Bot, Card, Level, Rng, Seat};
+use pc_core::{random_index, Bot, Card, Level, Rng, Seat};
 use rand::Rng as _;
 
 use crate::eval::evaluate;
@@ -110,7 +110,7 @@ impl PokerBot {
         let mut total = 0.0f32;
         let mut used = vec![false; deck.len()];
         let draw = |used: &mut Vec<bool>, rng: &mut Rng| loop {
-            let i = rng.gen_range(0..deck.len());
+            let i = random_index(rng, deck.len());
             if !used[i] {
                 used[i] = true;
                 return i;

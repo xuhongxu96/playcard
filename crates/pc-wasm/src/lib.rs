@@ -163,6 +163,11 @@ impl Replayer {
         self.inner.is_empty()
     }
 
+    /// Recorded actions that could not be replayed under the current engine.
+    pub fn dropped(&self) -> usize {
+        self.inner.dropped()
+    }
+
     /// Step indices where a new deal / hand starts (JSON array).
     pub fn markers(&self) -> String {
         serde_json::to_string(self.inner.markers()).unwrap()

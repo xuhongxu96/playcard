@@ -7,8 +7,10 @@ use pc_climbing::{
     PassRecord,    Teams,
     search_move, Knowledge, QueryCtx,climbing_query, heuristic_choose, Combo, ComboRules, Situation, TableAct, TrickEvent, TrickPlay};
 use pc_core::card::build_deck;
-use pc_core::{illegal, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat, Suit};
-use rand::seq::SliceRandom;
+use pc_core::{
+    illegal, random_index, shuffle, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat,
+    Suit,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ts_rs::TS;
@@ -91,7 +93,7 @@ pub struct ZhengShangYou;
 
 fn deal(opts: &Options, n: usize, rng: &mut Rng) -> Vec<Vec<Card>> {
     let mut deck = build_deck(opts.decks as usize, true);
-    deck.shuffle(rng);
+    shuffle(&mut deck, rng);
     let mut hands = vec![Vec::new(); n];
     for (i, c) in deck.into_iter().enumerate() {
         hands[i % n].push(c);
@@ -107,7 +109,7 @@ fn start_round(state: &mut State, leader: Option<Seat>, rng: &mut Rng) -> Event 
         if state.opts.heart_three_leads {
             hands.iter().position(|h| h.contains(&heart3)).unwrap_or(0) as Seat
         } else {
-            rand::Rng::gen_range(rng, 0..n) as Seat
+            random_index(rng, n) as Seat
         }
     });
     state.trick = TrickPlay::new(hands, leader, false);
@@ -721,7 +723,7 @@ mod fuzz {
             options.push(Action::Pass);
         }
         assert!(!options.is_empty(), "no legal action when leading");
-        options[rng.gen_range(0..options.len())].clone()
+        options[random_index(rng, options.len())].clone()
     }
 
     fn options_for(seed: u64) -> (Options, usize) {
@@ -770,7 +772,7 @@ mod fuzz {
         }
         if let Some(ctx) = ZhengShangYou::llm_context(view, seat) {
             assert!(acting && !ctx.options.is_empty());
-            let pick = &ctx.options[rng.gen_range(0..ctx.options.len())];
+            let pick = &ctx.options[random_index(rng, ctx.options.len())];
             let a: Action = serde_json::from_value(pick.action.clone()).unwrap();
             ZhengShangYou::apply(&mut state.clone(), seat, &a, rng).unwrap_or_else(|e| panic!("llm option {a:?}: {e}"));
         }

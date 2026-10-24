@@ -18,10 +18,20 @@ const MAX = 12
 
 export function listReplays(): SavedReplay[] {
   try {
-    return JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    const saved: unknown = JSON.parse(localStorage.getItem(KEY) ?? '[]')
+    if (!Array.isArray(saved)) return []
+    return saved.filter(isSavedReplay)
   } catch {
     return []
   }
+}
+
+function isSavedReplay(value: unknown): value is SavedReplay {
+  if (!value || typeof value !== 'object') return false
+  const replay = value as Partial<SavedReplay>
+  return typeof replay.id === 'string' && typeof replay.at === 'number' && Array.isArray(replay.names) &&
+    !!replay.data && typeof replay.data === 'object' && typeof replay.data.game === 'string' &&
+    typeof replay.data.seed === 'string' && Array.isArray(replay.data.actions)
 }
 
 export function saveReplay(data: ReplayData, seat: number | null, room: RoomInfo | null): string {
@@ -39,6 +49,15 @@ export function saveReplay(data: ReplayData, seat: number | null, room: RoomInfo
   }
   latest = entry
   return entry.id
+}
+
+export function deleteReplay(id: string) {
+  try {
+    localStorage.setItem(KEY, JSON.stringify(listReplays().filter((r) => r.id !== id)))
+  } catch {
+    /* storage unavailable */
+  }
+  if (latest?.id === id) latest = null
 }
 
 /** The most recent replay in memory (works even without storage). */

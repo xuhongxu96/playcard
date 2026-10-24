@@ -15,8 +15,9 @@ use pc_climbing::{
     Planner, QueryCtx, Situation, TableAct, Teams, TrickEvent, TrickPlay,
 };
 use pc_core::card::{build_deck, ACE, BIG_JOKER, LITTLE_JOKER, TWO};
-use pc_core::{illegal, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat};
-use rand::seq::SliceRandom;
+use pc_core::{
+    illegal, random_index, shuffle, Bot, Card, Game, GameMeta, Level, LlmContext, LlmOption, Outcome, Rng, RuleError, Seat,
+};
 use rand::Rng as _;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -168,7 +169,7 @@ pub struct DouDiZhu;
 
 fn start_round(state: &mut State, rng: &mut Rng) -> Event {
     let mut deck = build_deck(1, true);
-    deck.shuffle(rng);
+    shuffle(&mut deck, rng);
     let hands: Vec<Vec<Card>> = deck[..51].chunks(17).map(<[Card]>::to_vec).collect();
     state.kitty = deck[51..].to_vec();
     state.kitty.sort();
@@ -269,7 +270,7 @@ impl Game for DouDiZhu {
             landlord: None,
             bids: vec![None; PLAYERS],
             bid_turn: 0,
-            first_bidder: rng.gen_range(0..PLAYERS) as Seat,
+            first_bidder: random_index(rng, PLAYERS) as Seat,
             bombs: 0,
             plays: vec![0; PLAYERS],
             last_result: None,
@@ -573,14 +574,14 @@ mod tests {
         match view.phase {
             Phase::Bidding => {
                 let options: Vec<u8> = std::iter::once(0).chain(view.bid + 1..=3).collect();
-                Action::Bid { points: options[rng.gen_range(0..options.len())] }
+                Action::Bid { points: options[random_index(rng, options.len())] }
             }
             Phase::Playing => {
                 let plays = Rules.responses(&view.hand, view.last.as_ref().map(|(_, c)| c));
                 if view.last.is_some() && (plays.is_empty() || rng.gen_bool(0.3)) {
                     Action::Pass
                 } else {
-                    Action::Play { combo: plays[rng.gen_range(0..plays.len())].clone() }
+                    Action::Play { combo: plays[random_index(rng, plays.len())].clone() }
                 }
             }
             _ => Action::Next,

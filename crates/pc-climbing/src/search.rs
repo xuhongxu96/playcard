@@ -4,8 +4,7 @@
 use std::marker::PhantomData;
 
 use pc_ai::{search_stats, SearchConfig, SearchGame};
-use pc_core::{Card, Level, Rng, Seat};
-use rand::seq::SliceRandom;
+use pc_core::{random_index, shuffle, Card, Level, Rng, Seat};
 
 use crate::combo::{Combo, ComboKind, ComboRules, Teams};
 use crate::query::sort_for_hints;
@@ -134,7 +133,7 @@ fn fast_move<R: ComboRules>(rules: &R, t: &TrickPlay, seat: Seat, teams: Teams, 
     match &t.last {
         None => {
             // Occasionally lead a random group to diversify rollouts.
-            let idx = if rand::Rng::gen_bool(rng, 0.2) { rand::Rng::gen_range(rng, 0..by_order.len()) } else { 0 };
+            let idx = if rand::Rng::gen_bool(rng, 0.2) { random_index(rng, by_order.len()) } else { 0 };
             let (_, group) = &by_order[idx];
             let n = group.len().min(3);
             let kind = [ComboKind::Single, ComboKind::Pair, ComboKind::Triple][n - 1];
@@ -213,7 +212,7 @@ pub fn determinize(k: &Knowledge, rng: &mut Rng) -> Vec<Vec<Card>> {
             }
         }
     }
-    pool.shuffle(rng);
+    shuffle(&mut pool, rng);
     for (s, hand) in hands.iter_mut().enumerate() {
         if s == k.me as usize {
             continue;

@@ -381,4 +381,9 @@ export const EN: Record<string, string> = {
   '分析本局': 'Analyze',
   '四王（天王炸）': 'Four jokers',
   '谁先出完谁那一方赢。': 'Whoever goes out first wins for their side.',
+  '这份回放无法打开（数据可能损坏或与当前引擎不兼容）。': "This replay can't be opened (the data may be damaged or incompatible with the current engine).",
+  删除这份回放: 'Delete this replay',
+  '这份回放与当前规则不兼容，只能播放前 {n} 步': 'This replay is incompatible with the current rules; only the first {n} steps can play',
+  '出了点问题，这个页面无法显示。': "Something went wrong and this page can't be shown.",
+  回到首页: 'Back to home',
 }

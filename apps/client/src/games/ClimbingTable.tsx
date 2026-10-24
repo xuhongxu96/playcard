@@ -294,9 +294,9 @@ export function ClimbingTable({ update, room, replay }: { update: GameUpdate; ro
               <span className="seat-name">{seatName(room, s)}</span>
               {dz && dz.landlord !== null && <span className={`tag ${dz.landlord === s ? 'tribute' : ''}`}>{t(dz.landlord === s ? '地主' : '农民')}</span>}
               {revealed ? (
-                <div className="mini-cards revealed" style={{ ['--mini-w' as string]: '24px', maxWidth: '34vw', flexWrap: 'wrap' }}>
+                <div className="mini-cards revealed" style={{ ['--mini-w' as string]: '36px', maxWidth: n > 3 ? '30vw' : '38vw', flexWrap: 'wrap', rowGap: 4 }}>
                   {(query<CardCode[]>(game, { ...v, hand: revealed }, { type: 'arrange' }) ?? revealed).map((c, i) => (
-                    <Card key={i} code={c} width={24} />
+                    <Card key={i} code={c} width={36} wild={levelOf?.(c).wild} />
                   ))}
                 </div>
               ) : (

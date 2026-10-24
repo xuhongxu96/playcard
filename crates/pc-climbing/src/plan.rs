@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 
-use pc_core::{remove_cards, Card, Level, Rng, Seat};
+use pc_core::{random_index, remove_cards, Card, Level, Rng, Seat};
 use rand::Rng as _;
 
 use crate::combo::{Combo, ComboKind, ComboRules, Teams};
@@ -159,7 +159,7 @@ pub fn heuristic_choose<R: ComboRules>(rules: &R, sit: &Situation, level: Level,
         return Some(out.clone());
     }
     if level == Level::Easy && rng.gen_bool(0.35) {
-        let pick = &responses[rng.gen_range(0..responses.len())];
+        let pick = &responses[random_index(rng, responses.len())];
         return (sit.last.is_none() || !pick.is_bomb()).then(|| pick.clone()).or_else(|| lowest(rules, &responses));
     }
 

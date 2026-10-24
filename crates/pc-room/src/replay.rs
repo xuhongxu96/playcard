@@ -12,6 +12,8 @@ pub struct Replayer {
     pos: usize,
     /// Step indices at which a new deal / hand begins.
     markers: Vec<usize>,
+    /// Actions recorded but no longer replayable (e.g. incompatible rules or RNG behavior).
+    dropped: usize,
 }
 
 fn bad(e: impl ToString) -> RuleError {
@@ -24,11 +26,15 @@ impl Replayer {
         let seed: u64 = data.seed.parse().map_err(bad)?;
         let mut rng = rng_from_seed(seed);
         let session = plugin.new_session(&data.options, data.players as usize, &mut rng)?;
-        let mut r = Replayer { data, plugin, session, rng, pos: 0, markers: vec![0] };
+        let mut r = Replayer { data, plugin, session, rng, pos: 0, markers: vec![0], dropped: 0 };
         // One pass to find where deals start; then rewind.
         let mut markers = vec![0];
         for i in 0..r.data.actions.len() {
-            let events = r.step()?;
+            let Ok(events) = r.step() else {
+                r.dropped = r.data.actions.len() - i;
+                r.data.actions.truncate(i);
+                break;
+            };
             if events.iter().any(|e| matches!(e["type"].as_str(), Some("deal" | "handStart"))) {
                 markers.push(i + 1);
             }
@@ -63,6 +69,11 @@ impl Replayer {
 
     pub fn markers(&self) -> &[usize] {
         &self.markers
+    }
+
+    /// How many recorded actions could not be replayed (0 for a sound replay).
+    pub fn dropped(&self) -> usize {
+        self.dropped
     }
 
     /// Move to the state after `pos` actions.
@@ -148,9 +159,27 @@ mod tests {
         assert!(matches!(err(ReplayData { seed: "18446744073709551616".into(), ..data(vec![]) }), RuleError::BadInput(_)));
         assert!(err(ReplayData { players: 9, ..data(vec![]) }) != RuleError::NotYourTurn);
         assert!(err(ReplayData { options: json!("x"), ..data(vec![]) }) != RuleError::NotYourTurn);
-        // A log with a move the game rejects (tampered or from another version).
+    }
+
+    #[test]
+    fn replays_from_older_versions_play_up_to_the_first_bad_move() {
+        // A log with a move the game rejects (tampered, or rules changed since).
         let bogus = pc_protocol::ReplayStep { seat: 0, action: json!({"type": "fly"}) };
-        err(data(vec![bogus]));
+        let mut r = Replayer::new(data(vec![bogus.clone(), bogus])).unwrap();
+        assert_eq!((r.len(), r.dropped()), (0, 2));
+        r.seek(5).unwrap();
+        assert!(r.frame(Some(0))["next"].is_null());
+
+        // Valid prefix kept: replay a real first move, then garbage.
+        let plugin = pc_games::plugin("zhengshangyou").unwrap();
+        let mut rng = rng_from_seed(7);
+        let s = plugin.new_session(&json!({"rounds": 1}), 3, &mut rng).unwrap();
+        let seat = s.to_act()[0];
+        let action = plugin.bot_decide(&s.view(Some(seat)), seat, pc_core::Level::Easy, &mut rng).unwrap();
+        let good = pc_protocol::ReplayStep { seat, action };
+        let bad = pc_protocol::ReplayStep { seat, action: json!({"type": "pass"}) };
+        let r = Replayer::new(data(vec![good, bad.clone(), bad])).unwrap();
+        assert_eq!((r.len(), r.dropped()), (1, 2));
     }
 
     #[test]
