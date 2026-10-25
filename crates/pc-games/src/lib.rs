@@ -91,7 +91,7 @@ mod tests {
                         assert!(p.query(&view, &json!({"type": "??"})).is_err());
                         let _ = p.query(&view, &json!({"type": "hints"}));
                         if let Some(ctx) = p.llm_context(&view, seat).unwrap() {
-                            let pick = ctx.options[random_index(rng, ctx.options.len())].action.clone();
+                            let pick = ctx.options[random_index(&mut rng, ctx.options.len())].action.clone();
                             p.restore(&s.snapshot()).unwrap().apply(seat, &pick, &mut rng).unwrap();
                         }
                         // Snapshot / restore mid-match keeps playing identically.
