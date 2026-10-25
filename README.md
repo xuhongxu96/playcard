@@ -84,7 +84,7 @@ pnpm --filter client test:e2e                # Playwright：Chromium / WebKit / 
 - macOS：universal DMG
 - Windows：MSI / NSIS 安装包
 - Linux：deb / AppImage
-- iOS：模拟器 App + 未签名 IPA（真机安装需要自行签名）
+- iOS：模拟器 App（真机 IPA 需要 Apple 签名，CI 不签名）
 - Android：arm64 APK（配置了签名 Secrets 时为 release；否则构建 debug APK）
 
 commit message 以 `release:` 开头时，五个平台构建成功后会创建 GitHub Release，tag 为 `v<tauri.conf.json 里的 version>`。发布前记得先更新版本号。
