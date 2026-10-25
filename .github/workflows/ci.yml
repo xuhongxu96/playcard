@@ -300,7 +300,9 @@ jobs:
           test -n "$APK"
           cp "$APK" artifacts/PlayCard-android-arm64-debug.apk
       - name: Collect artifacts
-        run: ls -lh artifacts
+        run: |
+          rm -f artifacts/*.idsig
+          ls -lh artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: android
