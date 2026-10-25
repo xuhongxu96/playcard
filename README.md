@@ -1,93 +1,95 @@
-# PlayCard 牌局
+# PlayCard
+
+[中文](README.zh.md) | English
 
 | macOS | iPhone |
 | :---: | :---: |
-| <img src="docs/images/home-macos.png" width="640" alt="macOS 版首页"> | <img src="docs/images/home.png" width="220" alt="iPhone 版首页"> |
+| <img src="docs/images/home-macos.png" width="640" alt="PlayCard on macOS"> | <img src="docs/images/home.png" width="220" alt="PlayCard on iPhone"> |
 
-PlayCard 是一款跨平台纸牌游戏合集，包含掼蛋、争上游、斗地主和德州扑克。
+PlayCard is a cross-platform card game collection featuring Guandan, Zheng Shang You, Dou Dizhu and Texas Hold'em.
 
-支持单机 AI 对战与局域网多人联机，手机、平板和桌面端均可运行；访客无需安装客户端，可通过浏览器直接加入。
+It supports single-player games against AI and LAN multiplayer on phones, tablets and desktops. Guests can join from a browser without installing the app.
 
-## 下载
+## Download
 
-从 [GitHub Releases](https://github.com/xuhongxu96/playcard/releases/latest) 获取最新版本：
+Get the latest version from [GitHub Releases](https://github.com/xuhongxu96/playcard/releases/latest):
 
-| 平台 | 文件 |
+| Platform | File |
 | --- | --- |
 | macOS | `PlayCard_x.y.z_universal.dmg` |
-| Windows | `PlayCard_x.y.z_x64-setup.exe` 或 `.msi` |
-| Linux | `PlayCard_x.y.z_amd64.AppImage` 或 `.deb` |
+| Windows | `PlayCard_x.y.z_x64-setup.exe` or `.msi` |
+| Linux | `PlayCard_x.y.z_amd64.AppImage` or `.deb` |
 | Android | `PlayCard-android-arm64.apk` |
-| iOS | Release 中的 iOS 包用于模拟器；真机安装见 [iOS 安装](docs/install.md#ios) |
-| 网页 | [在线版](https://xuhongxu.com/playcard/)（单机） |
+| iOS | The iOS build in Releases is for the Simulator; see [iOS installation](docs/en/install.md#ios) for a device |
+| Web | [Play online](https://xuhongxu.com/playcard/) (single player) |
 
-安装或首次启动如遇系统安全提示，请参考 [安装说明](docs/install.md)。
+If macOS or Windows shows a security warning on first launch, follow the steps in [Installation](docs/en/install.md).
 
-在线版为单机模式；受 HTTPS 限制，浏览器无法连接局域网房间。局域网联机请使用 App，或打开房主提供的网页。
+The online build is single-player only. Browsers block LAN `ws://` connections from HTTPS pages, so use the app or the host's web page for multiplayer.
 
-另提供无界面主机 `playcard-server`（macOS / Linux / Windows），详见 [发布流程](docs/release.md)。
+A headless `playcard-server` is also available for macOS, Linux and Windows; see [Release](docs/en/release.md).
 
-## 开始游戏
+## Getting started
 
-启动后，在首页选择游戏。
+Choose a game on the home screen.
 
-**单机对战**：选择游戏和 AI 难度即可开始。AI 出牌速度可在「设置」中调整。
+**Single player**: pick a game and an AI level. You can change the AI speed in Settings.
 
-**局域网联机**：
+**LAN multiplayer**:
 
-1. 房主在「局域网联机」中创建房间。
-2. 其他玩家连接同一 Wi-Fi，打开「加入房间」。房间会自动显示在列表中。
-3. 若未发现房间，可刷新或输入房主屏幕上的地址；浏览器玩家可扫描房主二维码。
-4. 房主开始游戏。
+1. The host creates a room under LAN multiplayer.
+2. Other players join the same Wi-Fi and open Join room. The room appears automatically.
+3. If it does not appear, refresh or enter the address shown on the host screen; browser guests can scan the host's QR code.
+4. The host starts the game.
 
-首次联机时，iOS 会请求「本地网络」权限，请选择允许。若此前拒绝，可在系统设置中重新开启。
+On first multiplayer use, iOS asks for Local Network access. Allow it. If you declined earlier, re-enable it in system settings.
 
-## 游戏
+## Games
 
-- **掼蛋**：四人两副牌，对家组队。红桃级牌可作万能牌，包含进贡、还贡与抗贡，先打过 A 的队伍获胜。
-- **争上游**：2–6 人各自为战，先出完手牌者获胜。支持一副牌或两副牌，并可调整带牌、顺子等地方规则。
-- **斗地主**：三人一副牌，叫分抢地主，两名农民合作对抗地主。
-- **德州扑克**：无限注，支持锦标赛与现金局，包含边池、升盲和胜率 AI。
+- **Guandan**: four players, two decks, partners. Heart level cards are wild; the game includes tribute, return tribute and anti-tribute. The first team to pass A wins.
+- **Zheng Shang You**: 2–6 players, each playing for themselves; the first to empty their hand wins. One or two decks, with configurable kickers, straights and other local rules.
+- **Dou Dizhu**: three players, one deck, bidding for the landlord; two farmers team up against the landlord.
+- **Texas Hold'em**: no-limit, with tournament and cash-game modes, side pots, escalating blinds and equity-based AI.
 
-牌型与详细规则可在 App 的「规则」页查看，或参阅 [游戏规则](docs/rules.md)。
+Card combinations and full rules are available in the in-app Rules page and in [Game rules](docs/en/rules.md).
 
-## 功能
+## Features
 
-- 四档本地 AI：简单、普通、困难、大师。
-- 局域网多人联机，支持手机、平板与桌面端混合对局。
-- 记牌器、出牌提示与练习模式。
-- 回放与复盘：查看每一手出牌，并对照大师 AI 的选择。
-- 战绩统计。
-- 中英双语，提供深色、浅色与午夜蓝三种主题。
-- 支持大模型玩家与 AI 教练（Claude、DeepSeek、OpenAI 兼容服务）。
+- Four local AI levels: Easy, Normal, Hard and Master.
+- LAN multiplayer across phones, tablets and desktops.
+- Card counter, play hints and practice mode.
+- Replays and review, including a comparison with the Master AI's choices.
+- Player statistics.
+- Chinese and English UI, with dark, light and midnight themes.
+- LLM players and an AI coach (Claude, DeepSeek and OpenAI-compatible services).
 
-## 常见问题
+## FAQ
 
-**无法发现房间？**
-确认所有玩家处于同一 Wi-Fi，并允许本地网络权限。可在「加入房间」页刷新或手动输入房主地址。更多排查见 [联机与网络](docs/networking.md)。
+**Can't find a room?**
+Make sure every player is on the same Wi-Fi and has allowed Local Network access. Refresh the Join room screen or enter the host address manually. See [Networking](docs/en/networking.md) for more.
 
-**如何安装 iOS 版？**
-Release 中的 iOS 包为模拟器版本。真机安装需要使用 Xcode 和 Apple ID 自行签名，步骤见 [iOS 安装](docs/install.md#ios)。
+**How do I install the iOS version?**
+The iOS build in Releases is for the Simulator. A device install requires Xcode and an Apple ID to sign the app; see [iOS installation](docs/en/install.md#ios).
 
-**Android 无法安装？**
-请在系统中允许「安装未知来源应用」。当前 APK 仅支持 arm64 设备。
+**Android won't install the APK?**
+Allow "install unknown apps" for your browser or file manager. The APK is arm64-only.
 
-**大模型玩家不可用？**
-请检查 API Key、Base URL 与模型名，或改用本地 AI。说明见 [AI 玩家与教练](docs/ai.md)。
+**The LLM player doesn't work?**
+Check the API key, base URL and model name, or switch to a local AI. See [AI players and coach](docs/en/ai.md).
 
-## 文档
+## Documentation
 
-- [安装说明](docs/install.md)
-- [游戏规则](docs/rules.md)
-- [联机与网络](docs/networking.md)
-- [AI 玩家与教练](docs/ai.md)
-- [从源码构建](docs/development.md)
-- [项目架构](docs/architecture.md)
-- [发布流程](docs/release.md)
-- [已知限制](docs/limitations.md)
+- [Installation](docs/en/install.md)
+- [Game rules](docs/en/rules.md)
+- [Networking](docs/en/networking.md)
+- [AI players and coach](docs/en/ai.md)
+- [Building from source](docs/en/development.md)
+- [Architecture](docs/en/architecture.md)
+- [Release process](docs/en/release.md)
+- [Known limitations](docs/en/limitations.md)
 
-## 反馈
+## Feedback
 
-如遇问题或有功能建议，欢迎提交 [GitHub Issue](https://github.com/xuhongxu96/playcard/issues)。
+For bug reports or feature requests, open a [GitHub Issue](https://github.com/xuhongxu96/playcard/issues).
 
-项目使用 MIT 许可证。
+PlayCard is released under the MIT License.
