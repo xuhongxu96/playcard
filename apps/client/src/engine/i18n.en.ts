@@ -48,7 +48,7 @@ export const EN: Record<string, string> = {
   二游: '2nd',
   五游: '5th',
   人数: 'Players',
-  仅保存在本浏览器中: 'Stored only in this browser',
+  '保存在本浏览器；联机时发送给房主用于代理请求': 'Stored in this browser; sent to the host for proxying when connected',
   '任何设备都可以建房当主机；其他人自动发现房间或扫码加入（无需安装 App，浏览器即可）。':
     'Any device can host. Others discover the room automatically or scan a QR code to join — a browser is enough.',
   '你已出局，可继续观战': 'You are out — keep watching',

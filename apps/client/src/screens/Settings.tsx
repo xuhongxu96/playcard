@@ -1,8 +1,10 @@
 import { useT } from '../engine/i18n'
 import { useState } from 'react'
 import { useSettings, type CardBack as Back, type Theme } from '../engine/settings'
+import { useSession } from '../engine/store'
 import { isTauri, invoke } from '../engine/platform'
 import { llmListModels, llmPresets } from '../engine/wasm'
+import { remoteLlmListModels } from '../engine/llm'
 import type { LlmProfile } from '../generated/LlmProfile'
 import { Card, CardBack } from '../ui/Card'
 import { Field, Seg, Toggle } from '../ui/common'
@@ -11,6 +13,8 @@ function ProfileEditor({ profile, onDone }: { profile: LlmProfile; onDone: () =>
   const t = useT()
   const upsert = useSettings((s) => s.upsertProfile)
   const remove = useSettings((s) => s.removeProfile)
+  const mode = useSession((s) => s.mode)
+  const conn = useSession((s) => s.conn)
   const [p, setP] = useState(profile)
   const [models, setModels] = useState<string[]>([])
   const [status, setStatus] = useState('')
@@ -18,7 +22,12 @@ function ProfileEditor({ profile, onDone }: { profile: LlmProfile; onDone: () =>
   const fetchModels = async () => {
     setStatus(t('获取中…'))
     try {
-      const list = isTauri ? await invoke<string[]>('llm_list_models', { profile: p }) : await llmListModels(p)
+      const list =
+        mode === 'remote' && conn
+          ? await remoteLlmListModels(conn, p)
+          : isTauri
+            ? await invoke<string[]>('llm_list_models', { profile: p })
+            : await llmListModels(p)
       setModels(list)
       setStatus(t('共 {n} 个模型', { n: list.length }))
     } catch (e) {
@@ -46,7 +55,7 @@ function ProfileEditor({ profile, onDone }: { profile: LlmProfile; onDone: () =>
       <Field label="Base URL" hint={p.kind === 'openAiCompatible' ? t('请求发往 {Base URL}/chat/completions，例如 DeepSeek、OpenCode Go、本地 Ollama') : undefined}>
         <input value={p.baseUrl} onChange={(e) => setP({ ...p, baseUrl: e.target.value })} />
       </Field>
-      <Field label="API Key" hint={isTauri ? t('保存在系统钥匙串中') : t('仅保存在本浏览器中')}>
+      <Field label="API Key" hint={isTauri ? t('保存在系统钥匙串中') : t('保存在本浏览器；联机时发送给房主用于代理请求')}>
         <input type="password" value={p.apiKey} onChange={(e) => setP({ ...p, apiKey: e.target.value })} placeholder="sk-…" />
       </Field>
       {p.kind === 'anthropic' && (

@@ -8,6 +8,7 @@ import { EMOTE_PREFIX, useSession } from '../engine/store'
 import { useSettings } from '../engine/settings'
 import { invoke, isTauri } from '../engine/platform'
 import { botSuggest, llmExplain } from '../engine/wasm'
+import { remoteLlmExplain } from '../engine/llm'
 import { Modal } from '../ui/common'
 import { LEVEL_NAME } from './labels'
 
@@ -66,6 +67,8 @@ export function TableMenu() {
 export function CoachButton({ game, view, seat, disabled }: { game: string; view: unknown; seat: number; disabled?: boolean }) {
   const t = useT()
   const profiles = useSettings((s) => s.profiles)
+  const mode = useSession((s) => s.mode)
+  const conn = useSession((s) => s.conn)
   const [answer, setAnswer] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const profile = profiles.find((p) => p.apiKey && p.model)
@@ -75,9 +78,12 @@ export function CoachButton({ game, view, seat, disabled }: { game: string; view
     setAnswer(t('思考中…'))
     const question = t('现在这手该怎么打？请给出建议和理由。')
     try {
-      const text = isTauri
-        ? await invoke<string>('llm_explain', { profile, game, view, seat, question })
-        : await llmExplain(profile, game, view, seat, question)
+      const text =
+        mode === 'remote' && conn
+          ? await remoteLlmExplain(conn, profile, game, view, seat, question)
+          : isTauri
+            ? await invoke<string>('llm_explain', { profile, game, view, seat, question })
+            : await llmExplain(profile, game, view, seat, question)
       setAnswer(text)
     } catch (e) {
       setAnswer(t('暂时无法讲解：{e}', { e: String(e) }))

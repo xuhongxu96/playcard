@@ -37,7 +37,7 @@ The **AI coach** button on the table uses the same model to explain the current 
 - **Mobile**: the app's private data directory.
 - **Web**: browser localStorage.
 
-Calling Claude from the web build works directly from the browser; other providers may be limited by CORS. Use the desktop or mobile app if that happens.
+Without a room connection, the web build calls the provider directly; Claude usually works, while other providers may be limited by CORS. When connected to a LAN host, AI coach and model-list requests are proxied through the host, which makes the HTTP request. The profile, including the API key, is sent to the host over the LAN connection; only join hosts you trust.
 
 ## AI strength
 

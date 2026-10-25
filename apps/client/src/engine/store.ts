@@ -18,6 +18,7 @@ import { botDelayMs, displayName, useSettings } from './settings'
 import { t } from './i18n'
 import { saveReplay } from './replays'
 import { recordMatch } from './stats'
+import { handleLlmResponse } from './llm'
 
 export interface Toast {
   id: number
@@ -124,6 +125,10 @@ export const useSession = create<Session>((set, get) => {
       }
       case 'chat':
         set((s) => ({ chat: [...s.chat.slice(-50), { from: m.from, seat: m.seat, text: m.text, at: Date.now() }] }))
+        break
+      case 'llmExplain':
+      case 'llmListModels':
+        handleLlmResponse(m)
         break
       default:
         break

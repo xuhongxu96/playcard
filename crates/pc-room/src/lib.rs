@@ -405,6 +405,9 @@ impl Room {
                 let result = self.game.query(&view, &query);
                 self.send(c, ServerMsg::QueryResult { id, result });
             }
+            ClientMsg::LlmExplain { .. } | ClientMsg::LlmListModels { .. } => {
+                return Err(RoomError::new("other", "大模型请求需要由局域网主机处理"));
+            }
             ClientMsg::Chat { text } => {
                 let from = self.name_of(c);
                 let seat = self.seat_of(c);

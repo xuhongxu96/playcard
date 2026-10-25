@@ -3,6 +3,7 @@
 //! sends each client the view of its own seat.
 
 use pc_core::{GameMeta, Level, Outcome, RuleError, Seat};
+use pc_llm::LlmProfile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -82,6 +83,10 @@ pub enum ClientMsg {
     Action { action: Value },
     /// Ask the host to evaluate a client helper query against my view.
     Query { id: u32, query: Value },
+    /// Ask the host to call an LLM on my behalf (web clients cannot make
+    /// cross-origin requests). The profile is only sent to the LAN host.
+    LlmExplain { id: u32, profile: LlmProfile, game: String, view: Value, seat: Seat, question: String },
+    LlmListModels { id: u32, profile: LlmProfile },
     Chat { text: String },
     Ping { t: f64 },
 }
@@ -94,6 +99,10 @@ pub enum ServerMsg {
     Room { room: RoomInfo },
     Game(GameUpdate),
     QueryResult { id: u32, result: Result<Value, RuleError> },
+    /// Result of [`ClientMsg::LlmExplain`].
+    LlmExplain { id: u32, text: Option<String>, error: Option<String> },
+    /// Result of [`ClientMsg::LlmListModels`].
+    LlmListModels { id: u32, models: Vec<String>, error: Option<String> },
     /// `code` is stable for translation (with `args`); `message` is a Chinese fallback.
     Error { code: String, message: String, args: Vec<String> },
     /// `seat` is the sender's seat (for showing emotes at their place).
@@ -195,6 +204,7 @@ mod tests {
 
     #[test]
     fn client_messages_roundtrip() {
+        let profile = pc_llm::presets().into_iter().next().unwrap();
         let cases = [
             (ClientMsg::Hello { name: "张三".into(), token: Some("t".into()), version: PROTOCOL_VERSION, avatar: String::new() }, "hello"),
             (ClientMsg::Hello { name: "x".into(), token: None, version: 0, avatar: String::new() }, "hello"),
@@ -208,6 +218,18 @@ mod tests {
             (ClientMsg::Stop, "stop"),
             (ClientMsg::Action { action: json!({"type": "play", "cards": ["3H"]}) }, "action"),
             (ClientMsg::Query { id: 7, query: json!({"type": "hints"}) }, "query"),
+            (
+                ClientMsg::LlmExplain {
+                    id: 8,
+                    profile: profile.clone(),
+                    game: "guandan".into(),
+                    view: json!({}),
+                    seat: 0,
+                    question: "怎么打？".into(),
+                },
+                "llmExplain",
+            ),
+            (ClientMsg::LlmListModels { id: 9, profile }, "llmListModels"),
             (ClientMsg::Chat { text: "你好".into() }, "chat"),
             (ClientMsg::Ping { t: 12.5 }, "ping"),
         ];

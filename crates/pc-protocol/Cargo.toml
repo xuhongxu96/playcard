@@ -7,6 +7,7 @@ description = "PlayCard wire protocol between clients and a room host"
 
 [dependencies]
 pc-core.workspace = true
+pc-llm.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ts-rs.workspace = true

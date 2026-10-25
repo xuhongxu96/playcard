@@ -2751,6 +2751,7 @@ name = "pc-protocol"
 version = "0.1.0"
 dependencies = [
  "pc-core",
+ "pc-llm",
  "serde",
  "serde_json",
  "ts-rs",

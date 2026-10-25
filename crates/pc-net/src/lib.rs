@@ -258,7 +258,7 @@ async fn ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl
 async fn handle_socket(socket: WebSocket, state: AppState) {
     let id = state.next_id.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1_000_000;
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<ServerMsg>();
-    let _ = state.tx.send(Cmd::Register(id, out_tx));
+    let _ = state.tx.send(Cmd::Register(id, out_tx.clone()));
     let _ = state.tx.send(Cmd::Input(Input::Connected(id)));
     let (mut sink, mut stream) = socket.split();
     let writer = tokio::spawn(async move {
@@ -272,6 +272,28 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     while let Some(Ok(msg)) = stream.next().await {
         match msg {
             Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
+                Ok(ClientMsg::LlmExplain { id: request_id, profile, game, view, seat, question }) => {
+                    let tx = out_tx.clone();
+                    tokio::spawn(async move {
+                        let msg = match llm_explain(&profile, &game, &view, seat, &question).await {
+                            Ok(text) => ServerMsg::LlmExplain { id: request_id, text: Some(text), error: None },
+                            Err(error) => ServerMsg::LlmExplain { id: request_id, text: None, error: Some(error) },
+                        };
+                        let _ = tx.send(msg);
+                    });
+                }
+                Ok(ClientMsg::LlmListModels { id: request_id, profile }) => {
+                    let tx = out_tx.clone();
+                    tokio::spawn(async move {
+                        let msg = match pc_llm::list_models(&profile).await {
+                            Ok(models) => ServerMsg::LlmListModels { id: request_id, models, error: None },
+                            Err(error) => {
+                                ServerMsg::LlmListModels { id: request_id, models: vec![], error: Some(error.to_string()) }
+                            }
+                        };
+                        let _ = tx.send(msg);
+                    });
+                }
                 Ok(m) => {
                     let _ = state.tx.send(Cmd::Input(Input::Message(id, m)));
                 }
@@ -364,6 +386,23 @@ async fn llm_action(job: &BotJob, profile: Option<LlmProfile>) -> Option<serde_j
             None
         }
     }
+}
+
+/// Run a coach request on behalf of a (typically web) client. The LAN host
+/// makes the HTTP call, avoiding browser CORS restrictions.
+async fn llm_explain(
+    profile: &LlmProfile,
+    game: &str,
+    view: &serde_json::Value,
+    seat: pc_core::Seat,
+    question: &str,
+) -> Result<String, String> {
+    let plugin = pc_games::plugin(game).ok_or_else(|| "unknown game".to_string())?;
+    let ctx = plugin
+        .llm_context(view, seat)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "现在无需讲解".to_string())?;
+    pc_llm::explain(profile, &ctx, question).await.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -767,6 +806,78 @@ mod tests {
         local.send(ClientMsg::Start);
         let done = tokio::time::timeout(Duration::from_secs(20), local_until(&mut local, |m| matches!(m, ServerMsg::Game(u) if u.outcome.is_some()))).await;
         assert!(done.is_ok(), "match with failing LLM seats never finished");
+    }
+
+    /// A web client cannot call most LLM APIs directly (CORS). It should be able
+    /// to ask the host to run the request and return the result.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn web_client_lists_models_through_the_host() {
+        let base = fake_llm(200, json!({"data": [{"id": "m1"}]}).to_string()).await;
+        let host = start_host(quiet("llm-models")).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
+
+        let mut profile = pc_llm::presets()
+            .into_iter()
+            .find(|p| p.kind == pc_llm::ProviderKind::OpenAiCompatible)
+            .unwrap();
+        profile.base_url = base;
+        profile.model = "m1".into();
+        let req = ClientMsg::LlmListModels { id: 7, profile };
+        ws.send(TMsg::Text(serde_json::to_string(&req).unwrap().into())).await.unwrap();
+
+        let mut result = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let Some(Ok(TMsg::Text(text))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.ok().flatten() else {
+                break;
+            };
+            if let ServerMsg::LlmListModels { id, models, error } = serde_json::from_str(&text).unwrap() {
+                result = Some((id, models, error));
+                break;
+            }
+        }
+        assert_eq!(result, Some((7, vec!["m1".into()], None)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn web_client_asks_for_coaching_through_the_host() {
+        let base = fake_llm(
+            200,
+            json!({"choices": [{"message": {"content": "Play the pair."}}]}).to_string(),
+        )
+        .await;
+        let job = job_for(SeatKind::Bot { level: Level::Normal });
+        let mut profile = pc_llm::presets()
+            .into_iter()
+            .find(|p| p.kind == pc_llm::ProviderKind::OpenAiCompatible)
+            .unwrap();
+        profile.base_url = base;
+        profile.model = "m1".into();
+
+        let host = start_host(quiet("llm-coach")).await.unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{}/ws", host.port)).await.unwrap();
+        let req = ClientMsg::LlmExplain {
+            id: 8,
+            profile,
+            game: job.game,
+            view: job.view,
+            seat: job.seat,
+            question: "What should I play?".into(),
+        };
+        ws.send(TMsg::Text(serde_json::to_string(&req).unwrap().into())).await.unwrap();
+
+        let mut result = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let Some(Ok(TMsg::Text(text))) = tokio::time::timeout(Duration::from_secs(5), ws.next()).await.ok().flatten() else {
+                break;
+            };
+            if let ServerMsg::LlmExplain { id, text, error } = serde_json::from_str(&text).unwrap() {
+                result = Some((id, text, error));
+                break;
+            }
+        }
+        assert_eq!(result, Some((8, Some("Play the pair.".into()), None)));
     }
 
     #[tokio::test(flavor = "multi_thread")]
