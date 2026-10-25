@@ -1,5 +1,7 @@
 # 项目架构
 
+[English](en/architecture.md) | 中文
+
 PlayCard 把绝大部分规则、AI 和房间逻辑放在 Rust 里，React 前端只负责渲染和交互。这样同一套规则可以跑在浏览器（WASM）、桌面和手机 App 上。
 
 ## 目录

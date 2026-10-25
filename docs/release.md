@@ -1,5 +1,7 @@
 # 发布流程
 
+[English](en/release.md) | 中文
+
 ## 版本号
 
 版本号在 `apps/client/src-tauri/tauri.conf.json` 的 `version` 字段。`apps/client/package.json` 也保持一致，方便查看。

@@ -1,5 +1,7 @@
 # AI 玩家与教练
 
+[English](en/ai.md) | 中文
+
 PlayCard 里每个座位都可以是人类、本地 AI，或者大模型玩家。
 
 ## 本地 AI

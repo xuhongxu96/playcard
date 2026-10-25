@@ -1,5 +1,7 @@
 # 安装说明
 
+[English](en/install.md) | 中文
+
 ## macOS
 
 1. 下载 `PlayCard_x.y.z_universal.dmg`。

@@ -1,5 +1,7 @@
 # 从源码构建
 
+[English](en/development.md) | 中文
+
 只想玩的话，直接看 [安装说明](install.md)。这里写给想改代码或自己打包的人。
 
 ## 环境要求

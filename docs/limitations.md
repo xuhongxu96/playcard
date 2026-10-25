@@ -1,5 +1,7 @@
 # 已知限制
 
+[English](en/limitations.md) | 中文
+
 - **iOS 真机**：还没有上架 App Store。Release 里的 iOS 产物是模拟器包；真机需要自己用 Xcode 和 Apple ID 签名。免费个人团队 7 天过期，且只能装到已注册设备。步骤见 [安装说明](install.md#ios)。
 - **Android**：arm64 APK 已经在 CI 和本机构建通过，但还没有在 Android 真机上做完整试玩验证。多播锁插件已经编译进 APK，局域网联机理论上可用；遇到问题欢迎反馈。
 - **蓝牙联机**：暂不支持。iOS 不开放普通 Bluetooth Classic，跨平台需要单独实现 BLE GATT 传输层。没有 Wi-Fi 路由器时，可以先用手机热点。
