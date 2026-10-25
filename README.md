@@ -1,10 +1,10 @@
 # PlayCard 牌局
 
-<p align="center">
-  <img src="docs/images/home.png" width="340" alt="PlayCard 牌局首页">
-</p>
+| macOS | iPhone |
+| :---: | :---: |
+| <img src="docs/images/home-macos.png" width="640" alt="macOS 版首页"> | <img src="docs/images/home.png" width="220" alt="iPhone 版首页"> |
 
-<p align="center"><sub>iPhone 上的首页：单机、联机和设置都在这里。</sub></p>
+<p align="center"><sub>桌面和手机的界面会随屏幕自动调整，牌桌和规则是同一套。</sub></p>
 
 <p align="center"><b>掼蛋、争上游、斗地主、德州扑克，想打哪一桌就开哪一桌。</b></p>
 
