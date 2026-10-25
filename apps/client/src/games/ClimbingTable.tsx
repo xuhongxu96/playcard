@@ -66,9 +66,10 @@ function Counter({ game, view, onClose }: { game: string; view: View; onClose: (
   const rows = query<Array<{ rank: number; left: number }>>(game, view, { type: 'counter' }) ?? []
   return (
     <motion.div
-      className="panel"
+      className="panel counter"
       initial={{ opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.14, ease: 'easeOut' }}
       style={{ position: 'absolute', top: 'calc(56px + var(--safe-t))', right: 10, zIndex: 35, padding: 10, maxWidth: 'min(92vw, 520px)' }}
       onClick={onClose}
     >

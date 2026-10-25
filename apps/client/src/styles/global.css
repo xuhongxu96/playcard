@@ -468,6 +468,14 @@ h3 {
   will-change: transform;
   transform-origin: center;
 }
+.counter {
+  /* Same compositing issue as modals: the counter slides/fades in, so don't
+     blur the table behind it while the transform is running. */
+  background: var(--panel-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  will-change: transform;
+}
 .tag {
   display: inline-block;
   padding: 2px 8px;
