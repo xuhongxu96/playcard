@@ -104,12 +104,18 @@ export function Toasts() {
 /** Rendered into <body> so it is never clipped by a positioned ancestor (e.g. the top bar). */
 export function Modal({ children, onClose }: { children: ReactNode; onClose?: () => void }) {
   return createPortal(
-    <motion.div className="overlay" initial={{ opacity: 0 }} animate={{ opacity: 1 }} onClick={onClose}>
+    <motion.div
+      className="overlay"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.16 }}
+      onClick={onClose}
+    >
       <motion.div
         className="modal panel"
-        initial={{ scale: 0.94, y: 12 }}
+        initial={{ scale: 0.96, y: 8 }}
         animate={{ scale: 1, y: 0 }}
-        transition={{ type: 'spring', stiffness: 380, damping: 30 }}
+        transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
         onClick={(e) => e.stopPropagation()}
       >
         {children}
