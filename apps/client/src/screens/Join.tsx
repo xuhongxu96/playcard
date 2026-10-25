@@ -20,14 +20,27 @@ export function Join({ onBack }: { onBack: () => void }) {
     }
   }
   useEffect(() => {
-    if (isTauri) void scan()
-  }, [])
+    if (!isTauri) return
+    let alive = true
+    const run = () => {
+      if (alive) void scan()
+    }
+    run()
+    // mDNS/Bonjour answers can arrive after the first scan; keep refreshing
+    // while this screen is open (the scan itself takes up to 3s).
+    const id = setInterval(run, 6000)
+    return () => {
+      alive = false
+      clearInterval(id)
+    }
+  }, [isTauri])
 
   const connect = (hostPort: string) => {
     const hp = hostPort.trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
     if (!hp) return
     joinRemote(`ws://${hp.includes(':') ? hp : `${hp}:7878`}/ws`)
   }
+  const hostPort = (ip: string, port: number) => `${ip.includes(':') ? `[${ip}]` : ip}:${port}`
 
   return (
     <div className="screen">
@@ -52,11 +65,11 @@ export function Join({ onBack }: { onBack: () => void }) {
                 key={`${r.addrs[0]}:${r.port}`}
                 className="btn"
                 style={{ justifyContent: 'space-between' }}
-                onClick={() => connect(`${r.addrs[0]}:${r.port}`)}
+                onClick={() => connect(hostPort(r.addrs[0], r.port))}
               >
                 <span>{r.name}</span>
                 <span className="muted">
-                  {r.addrs[0]}:{r.port}
+                  {hostPort(r.addrs[0], r.port)}
                 </span>
               </button>
             ))}

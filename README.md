@@ -50,8 +50,9 @@ pnpm dev           # 浏览器打开 http://localhost:5173
 pnpm tauri dev     # 桌面 App
 pnpm tauri android init && pnpm tauri android dev   # Android
 pnpm tauri android build --apk --target aarch64     # Android arm64 Release APK
-pnpm tauri ios init && pnpm tauri ios dev           # iOS 模拟器调试（需 Xcode）
-pnpm tauri ios build --target aarch64-sim           # iOS 模拟器 Release 包
+pnpm ios init && pnpm ios dev                       # iOS 模拟器调试（需 Xcode）
+pnpm ios build --target aarch64-sim                 # iOS 模拟器 Release 包
+APPLE_DEVELOPMENT_TEAM=<team> pnpm ios build --target aarch64  # iOS 真机 IPA
 ```
 
 Android Release 包要使用局域网联机时，需在 `src-tauri/gen/android/app/build.gradle.kts` 的 release 构建类型中把 `usesCleartextTraffic` 设为 `true`，否则 `ws://` 连接会被系统拦截（`gen/` 不提交，重新 init 后需要再设一次）。

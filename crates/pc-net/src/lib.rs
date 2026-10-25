@@ -132,7 +132,7 @@ pub struct HostHandle {
     tx: mpsc::UnboundedSender<Cmd>,
     next_id: Arc<std::sync::atomic::AtomicU64>,
     shutdown: Option<oneshot::Sender<()>>,
-    mdns: Option<mdns_sd::ServiceDaemon>,
+    mdns: Option<discovery::Advertiser>,
 }
 
 impl HostHandle {
@@ -161,7 +161,7 @@ impl HostHandle {
             let _ = tx.send(());
         }
         if let Some(m) = self.mdns.take() {
-            let _ = m.shutdown();
+            m.shutdown();
         }
     }
 }
@@ -227,7 +227,17 @@ pub async fn start_host(cfg: HostConfig) -> Result<HostHandle, HostError> {
     });
 
     let addrs = lan_addrs();
-    let mdns = if cfg.advertise { discovery::advertise(&cfg.room_name, port, &addrs).ok() } else { None };
+    let mdns = if cfg.advertise {
+        match discovery::advertise(&cfg.room_name, port, &addrs) {
+            Ok(advertiser) => Some(advertiser),
+            Err(e) => {
+                eprintln!("mDNS advertise failed: {e}");
+                None
+            }
+        }
+    } else {
+        None
+    };
     Ok(HostHandle { port, token: cfg.host_token, addrs, tx, next_id, shutdown: Some(stop_tx), mdns })
 }
 
@@ -789,7 +799,7 @@ mod tests {
             return;
         };
         assert_eq!(room.name, "发现我.test", "the room property keeps the full name (dots included)");
-        assert!(room.addrs.iter().all(IpAddr::is_ipv4));
+        assert!(room.addrs.iter().any(IpAddr::is_ipv4), "at least one IPv4 address");
         assert!(room.addrs.iter().any(|a| host.addrs.contains(a)), "{room:?} vs {:?}", host.addrs);
     }
 }

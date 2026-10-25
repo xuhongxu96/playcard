@@ -19,8 +19,15 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs", "cors"] }
 futures-util = "0.3"
-mdns-sd = "0.13"
 if-addrs = "0.13"
+
+# Apple platforms use the system Bonjour/DNS-SD stack: raw multicast sockets
+# (mdns-sd) need the multicast entitlement on iOS, which normal builds lack.
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+zeroconf = "0.18"
+
+[target.'cfg(not(any(target_os = "ios", target_os = "macos")))'.dependencies]
+mdns-sd = "0.13"
 
 [dev-dependencies]
 tokio-tungstenite = "0.26"

@@ -90,7 +90,7 @@ fn host_stop(state: State<'_, AppState>) {
 
 #[tauri::command]
 async fn discover_rooms() -> Vec<DiscoveredRoom> {
-    discover(Duration::from_millis(1800)).await
+    discover(Duration::from_secs(3)).await
 }
 
 #[tauri::command]

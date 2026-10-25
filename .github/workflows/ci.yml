@@ -40,6 +40,8 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-pack
+      - name: Use Xcode's libclang for bindgen
+        run: echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm wasm
       - run: pnpm tauri build --target universal-apple-darwin --bundles dmg
@@ -167,9 +169,9 @@ jobs:
           tool: wasm-pack
       - run: pnpm install --frozen-lockfile
       - run: pnpm wasm
-      - run: pnpm tauri ios init --ci
+      - run: pnpm ios init --ci
       - name: Build simulator app
-        run: pnpm tauri ios build --target aarch64-sim --ci
+        run: pnpm ios build --target aarch64-sim --ci
       - name: Package simulator app
         run: |
           APP=$(find apps/client/src-tauri/gen/apple/build -path '*arm64-sim*/PlayCard.app' -type d | head -n 1)
