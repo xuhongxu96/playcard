@@ -44,7 +44,21 @@ jobs:
         run: echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
       - run: pnpm install --frozen-lockfile
       - run: pnpm wasm
-      - run: pnpm tauri build --target universal-apple-darwin --bundles dmg
+      - name: Build macOS app
+        shell: bash
+        run: |
+          # hdiutil occasionally returns "Resource busy" on hosted macOS
+          # runners while creating the DMG. The app build is cached, so retry
+          # the bundle step instead of failing the whole release.
+          for attempt in 1 2 3; do
+            echo "macOS bundle attempt $attempt"
+            if pnpm tauri build --target universal-apple-darwin --bundles dmg; then
+              exit 0
+            fi
+            hdiutil detach "/Volumes/PlayCard" 2>/dev/null || true
+            sleep 10
+          done
+          exit 1
       - name: Collect bundles
         shell: bash
         run: |
