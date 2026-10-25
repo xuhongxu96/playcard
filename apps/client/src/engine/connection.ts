@@ -161,7 +161,10 @@ export async function discoverRooms(): Promise<Discovered[]> {
 
 /** If this page was served by a LAN host, its room info. */
 export async function servedByHost(): Promise<{ room: string } | null> {
-  if (isTauri || location.protocol === 'file:') return null
+  // A LAN host serves the web client over plain HTTP. Skip the probe on HTTPS
+  // (for example the GitHub Pages build): /api/info is not there, and a ws://
+  // room would be blocked as mixed content anyway.
+  if (isTauri || location.protocol === 'file:' || location.protocol === 'https:') return null
   try {
     const r = await fetch('/api/info', { cache: 'no-store' })
     if (!r.ok) return null

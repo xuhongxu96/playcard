@@ -202,6 +202,8 @@ export const EN: Record<string, string> = {
   编辑: 'Edit',
   '网页版可加入局域网房间；建房请使用桌面或手机 App，或运行 playcard-server。':
     'The web version can join LAN rooms; to host, use the desktop/mobile app or run playcard-server.',
+  '在线版使用 HTTPS，浏览器会阻止连接局域网 ws:// 房间；联机请使用 App，或让房主直接提供网页地址。':
+    'The online build uses HTTPS, so browsers block LAN ws:// rooms. Use the app, or open the web page served directly by the host.',
   翻牌: 'Flop',
   翻牌前: 'Preflop',
   '获取中…': 'Fetching…',

@@ -45,7 +45,7 @@ export function Home({
       <div style={{ maxWidth: 1080, margin: '0 auto' }} className="col">
         <div className="row wrap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
           <div className="row" style={{ gap: 12 }}>
-            <img src="/icon.svg" width={44} height={44} alt="" />
+            <img src={`${import.meta.env.BASE_URL}icon.svg`} width={44} height={44} alt="" />
             <div>
               <h1 style={{ fontSize: 26, letterSpacing: '0.04em' }}>{t('PlayCard 牌局')}</h1>
               <div className="muted" style={{ fontSize: 13 }}>
@@ -127,7 +127,9 @@ export function Home({
               <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
                 {isTauri
                   ? t('任何设备都可以建房当主机；其他人自动发现房间或扫码加入（无需安装 App，浏览器即可）。')
-                  : t('网页版可加入局域网房间；建房请使用桌面或手机 App，或运行 playcard-server。')}
+                  : location.protocol === 'https:'
+                    ? t('在线版使用 HTTPS，浏览器会阻止连接局域网 ws:// 房间；联机请使用 App，或让房主直接提供网页地址。')
+                    : t('网页版可加入局域网房间；建房请使用桌面或手机 App，或运行 playcard-server。')}
               </div>
             </div>
             <div className="row">

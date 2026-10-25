@@ -21,9 +21,11 @@ PlayCard 是一个跨平台的纸牌游戏合集。一个人在家可以和 AI �
 | Linux | `PlayCard_x.y.z_amd64.AppImage` 或 `.deb` |
 | Android | `PlayCard-android-arm64.apk` |
 | iOS | Release 里的 iOS 包只能在模拟器运行；真机安装见 [iOS 安装](docs/install.md#ios) |
-| 网页 | 不需要下载，由局域网主机提供 |
+| 网页 | [在线版](https://xuhongxu.com/playcard/)（单机）；局域网联机请用 App 或房主提供的网页 |
 
 第一次打开可能遇到系统安全提示，按 [安装说明](docs/install.md) 里的步骤允许即可。
+
+在线版适合单机试玩。因为 GitHub Pages 使用 HTTPS，浏览器会阻止连接局域网房间；局域网联机请用 App，或直接打开房主提供的网页。
 
 ## 玩起来
 

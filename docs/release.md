@@ -42,6 +42,16 @@ Release 会包含：
 - `PlayCard-ios-simulator.zip`
 - `PlayCard-android-arm64.apk`
 
+## 浏览器版（GitHub Pages）
+
+`.github/workflows/pages.yml` 会把浏览器版发布到 GitHub Pages：
+
+- 地址：https://xuhongxu.com/playcard/
+- 触发：push 到 `main` 且改动涉及 `apps/client`、`crates` 或依赖/构建文件；也可以手动运行
+- 构建时通过 `VITE_BASE=/playcard/` 让 Vite 使用项目页路径
+
+GitHub Pages 是 HTTPS，浏览器会阻止连接局域网的 `ws://` 房间。在线版适合单机试玩；局域网联机请用 App，或打开房主提供的 HTTP 网页。
+
 ## Android 签名
 
 CI 用仓库 Secrets 给 release APK 签名：
