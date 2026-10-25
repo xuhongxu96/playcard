@@ -4,7 +4,7 @@
 
 | macOS | iPhone |
 | :---: | :---: |
-| <img src="docs/images/home-macos.png" width="640" alt="PlayCard on macOS"> | <img src="docs/images/home.png" width="220" alt="PlayCard on iPhone"> |
+| <img src="docs/images/home-macos-en.png" width="640" alt="PlayCard on macOS"> | <img src="docs/images/home-en.png" width="220" alt="PlayCard on iPhone"> |
 
 PlayCard is a cross-platform card game collection featuring Guandan, Zheng Shang You, Dou Dizhu and Texas Hold'em.
 
