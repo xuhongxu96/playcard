@@ -1,145 +1,91 @@
 # PlayCard 牌局
 
-跨端纸牌游戏平台，首批支持 **掼蛋**、**争上游**、**德州扑克**。每个座位都可以选人类、本地 AI（简单 / 普通 / 困难 / 大师）或大模型（Claude、DeepSeek、OpenAI 兼容服务）。支持局域网联机，任何装了 App 的设备都可以当主机，其他人用 App 自动发现，或用浏览器扫码加入。
+<p align="center">
+  <img src="docs/images/home.png" width="340" alt="PlayCard 牌局首页">
+</p>
 
-## 架构
+<p align="center"><sub>iPhone 上的首页：单机、联机和设置都在这里。</sub></p>
 
-绝大部分逻辑在 Rust 中实现。前端（React）只负责渲染和交互。
+<p align="center"><b>掼蛋、争上游、斗地主、德州扑克，想打哪一桌就开哪一桌。</b></p>
 
-```
-crates/
-  pc-core               Game trait、牌、种子随机数、类型擦除的 GamePlugin / GameSession
-  pc-climbing           出牌类游戏的公共层：牌型、出牌回合（含接风）、拆牌规划、启发式 AI、ISMCTS 适配
-  pc-game-zhengshangyou 争上游（各类地方规则可配置）
-  pc-game-guandan       掼蛋（逢人配、炸弹层级、进贡/还贡/抗贡、升级、过 A）
-  pc-game-holdem        无限注德州（7 张牌评估器、边池、锦标赛升盲、蒙特卡洛胜率 AI）
-  pc-ai                 通用 ISMCTS（信息集蒙特卡洛树搜索）
-  pc-games              游戏注册表 + arena 擂台工具
-  pc-protocol           线协议（ts-rs 导出 TS 类型）
-  pc-room               sans-IO 权威房间：座位、开局、AI 调度、断线托管、重连
-  pc-llm                大模型玩家：Claude Messages API / OpenAI 兼容 /chat/completions
-  pc-net                原生主机：axum WebSocket、mDNS 发现、托管网页客户端
-  pc-server             无界面主机 `playcard-server`
-  pc-wasm               浏览器绑定：规则辅助、本地房间、AI、大模型
-apps/client             React + Vite UI；src-tauri 是 Tauri 2 外壳（桌面 + iOS/Android）
-```
+PlayCard 是一个跨平台的纸牌游戏合集。一个人在家可以和 AI 打，朋友来了就连同一个 Wi-Fi 开房间；手机、平板、电脑都能当牌桌。客人甚至不用装 App，用浏览器扫码就能加入。
 
-各端运行方式：
+## 下载
 
-- **单机**：房间（`pc-room`，编译为 WASM）跑在 Web Worker 中，网页、桌面、手机通用。
-- **局域网主机**：Tauri App 或 `playcard-server` 在本机运行 `pc-net`。客人可以用 App，也可以直接用浏览器打开 `http://主机IP:7878`，主机会把网页客户端发给客人的浏览器。
-- **防作弊**：主机只给每个连接发送该座位自己的视角，提示、牌型匹配等辅助都根据这个视角计算。
+从 [GitHub Releases](https://github.com/xuhongxu96/playcard/releases/latest) 下载最新版本：
 
-### 添加新游戏
+| 平台 | 下载文件 |
+| --- | --- |
+| macOS | `PlayCard_x.y.z_universal.dmg` |
+| Windows | `PlayCard_x.y.z_x64-setup.exe` 或 `.msi` |
+| Linux | `PlayCard_x.y.z_amd64.AppImage` 或 `.deb` |
+| Android | `PlayCard-android-arm64.apk` |
+| iOS | Release 里的 iOS 包只能在模拟器运行；真机安装见 [iOS 安装](docs/install.md#ios) |
+| 网页 | 不需要下载，由局域网主机提供 |
 
-1. 新建 `crates/pc-game-xxx`，实现 `pc_core::Game`。需要实现：`setup`、`to_act`、`view`、`apply`、`outcome`、`bot`，可选实现 `query` 和 `llm_context`。
-2. 在 `crates/pc-games/src/lib.rs` 的 `plugins()` 中加一行注册。
-3. 在 `apps/client/src/games/` 中添加牌桌组件，并在 `App.tsx` 中按 `update.game` 分发。出牌类游戏可以直接复用 `ClimbingTable`。
+第一次打开可能遇到系统安全提示，按 [安装说明](docs/install.md) 里的步骤允许即可。
 
-房间、联机、AI 调度和大模型都不需要改动。
+## 玩起来
 
-## 开发
+打开 App，首页就是牌桌入口。
 
-需要：Rust（stable）、`wasm32-unknown-unknown` target、`wasm-pack`、Node 20+、pnpm。Android 还需要 Android SDK 37 / NDK 29、JDK 21，并设置 `ANDROID_HOME`、`NDK_HOME`、`JAVA_HOME`。
+**一个人玩**：选一个游戏，点「开始单机对战」，再选 AI 难度。AI 出牌速度可以在「设置」里调。
 
-```bash
-pnpm install
-pnpm wasm          # 构建 crates/pc-wasm → apps/client/src/wasm/pkg
-pnpm types         # 从 Rust 重新生成 apps/client/src/generated/*.ts
-pnpm dev           # 浏览器打开 http://localhost:5173
-pnpm tauri dev     # 桌面 App
-pnpm tauri android init && pnpm tauri android dev   # Android
-pnpm tauri android build --apk --target aarch64     # Android arm64 Release APK
-pnpm ios init && pnpm ios dev                       # iOS 模拟器调试（需 Xcode）
-pnpm ios build --target aarch64-sim                 # iOS 模拟器 Release 包
-APPLE_DEVELOPMENT_TEAM=<team> pnpm ios build --target aarch64  # iOS 真机 IPA
-```
+**和朋友联机**：
 
-Android Release 包要使用局域网联机时，需在 `src-tauri/gen/android/app/build.gradle.kts` 的 release 构建类型中把 `usesCleartextTraffic` 设为 `true`，否则 `ws://` 连接会被系统拦截（`gen/` 不提交，重新 init 后需要再设一次）。
+1. 一个人进「局域网联机」创建房间。
+2. 其他人连同一个 Wi-Fi，打开「加入房间」。房间通常几秒内就会出现在列表里。
+3. 没看到就点「刷新」，或者输入房主屏幕上的地址；用浏览器的朋友直接扫房主的二维码。
+4. 房主点「开始游戏」。
 
-无界面主机：
+第一次联机时，iOS 会问「本地网络」权限，选允许就好。Android 一般不需要额外授权；如果系统弹出网络或附近设备权限，也选允许。之前拒绝过 iOS 权限的话，去系统设置里重新打开。
 
-```bash
-pnpm build
-cargo run --release -p pc-server -- --port 7878 --web apps/client/dist
-# 打印「加入」链接和带 host token 的「房主」链接
-```
+## 四个游戏
 
-测试：
+- **掼蛋**：四人两副牌，对家组队。红桃级牌可以当万能牌，打完一局还要进贡、还贡，先打过 A 的队伍赢。
+- **争上游**：2–6 人各自为战，谁先出完谁就是上游。支持一副牌或两副牌，也能调带牌、顺子等地方规则。
+- **斗地主**：三人一副牌，叫分抢地主，两个农民一起对付地主。
+- **德州扑克**：无限注，支持锦标赛和现金局，带边池、升盲和胜率 AI。
 
-```bash
-cargo test                                   # Rust：规则、AI、房间、联机、大模型（含随机对局压力测试）
-cargo llvm-cov --summary-only                # Rust 覆盖率（需 cargo install cargo-llvm-cov）
-pnpm --filter client test                    # 前端单元/整页测试（jsdom，内嵌真实的 Rust WASM 引擎）
-pnpm --filter client test:coverage           # 前端覆盖率
-pnpm --filter client test:e2e                # Playwright：Chromium / WebKit / 手机，生产构建 + 局域网主机
-```
+具体的牌型和大小可以在 App 的「规则」页看，也可以读 [游戏规则](docs/rules.md)。
 
-- **前端整页测试**：直接在测试进程里运行 Rust 房间和 AI，像用户一样点完整局。
-- **E2E 测试**：任何页面报错、控制台错误或后台线程报错都会让测试失败；并检查离开牌桌后不再有声音。
+## 牌桌上有什么
 
-## CI 与发布
+- 四档本地 AI：简单、普通、困难、大师。
+- 局域网联机，手机、平板、电脑可以混着玩。
+- 记牌器、出牌提示和练习模式。
+- 回放与复盘：牌局结束后可以看每一手，还能对照大师 AI 的选择。
+- 战绩统计，看看自己最近赢得怎么样。
+- 中英双语，深色、浅色、午夜蓝三种主题。
+- 可以让 Claude、DeepSeek 或任意 OpenAI 兼容服务入座，也可以请 AI 教练讲牌。
 
-`.github/workflows/ci.yml` 在 push 到 `main`、PR 和手动触发时构建五个平台：
+## 遇到问题
 
-- macOS：universal DMG
-- Windows：MSI / NSIS 安装包
-- Linux：deb / AppImage
-- iOS：模拟器 App（真机 IPA 需要 Apple 签名，CI 不签名）
-- Android：arm64 APK（配置了签名 Secrets 时为 release；否则构建 debug APK）
+**搜不到房间？**
+确认大家在同一个 Wi-Fi，允许本地网络权限，然后在「加入房间」页等几秒或点刷新。还不行就手动输入房主显示的地址。更多排查在 [联机与网络](docs/networking.md)。
 
-commit message 以 `release:` 开头时，五个平台构建成功后会创建 GitHub Release，tag 为 `v<tauri.conf.json 里的 version>`。发布前记得先更新版本号。
+**iPhone 怎么装？**
+Release 里的 iOS 包是模拟器版。要在真机上玩，需要用 Xcode 和你的 Apple ID 自己签名安装，步骤在 [iOS 安装](docs/install.md#ios)。
 
-Android release 签名使用仓库 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
+**Android 提示不能安装？**
+在系统里允许「安装未知来源应用」即可。这个包是 arm64 版本，比较老的 32 位手机装不了。
 
-AI 擂台：
+**大模型玩家不工作？**
+检查 API Key、Base URL 和模型名，或者先换成本地 AI。说明在 [AI 玩家与教练](docs/ai.md)。
 
-```bash
-cargo run --release -p pc-games --bin arena -- guandan hard normal 20
-cargo run --release -p pc-games --bin arena -- zhengshangyou master normal 10
-```
+## 更多文档
 
-## 大模型
+- [安装说明](docs/install.md)
+- [游戏规则](docs/rules.md)
+- [联机与网络](docs/networking.md)
+- [AI 玩家与教练](docs/ai.md)
+- [从源码构建](docs/development.md)
+- [项目架构](docs/architecture.md)
+- [发布流程](docs/release.md)
+- [已知限制](docs/limitations.md)
 
-在 App 中进入「设置 → 大模型玩家」添加配置：
+## 反馈
 
-- **Claude**：使用 Messages API，默认模型 `claude-opus-5-5`，effort 设为 `low` 以降低每步出牌的延迟，并开启 server-side fallback。
-- **DeepSeek**：`https://api.deepseek.com`，模型 `deepseek-flash`。
-- **OpenCode Go**：`https://opencode.ai/zen/go/v1`。
-- **OpenAI**：`https://api.openai.com/v1`。
-- **自定义**：任意 OpenAI 兼容服务。可以点「获取列表」，通过 `/models` 拉取可用模型。
+遇到 bug、有建议，或者想加一种地方玩法，欢迎来 [GitHub Issues](https://github.com/xuhongxu96/playcard/issues) 说一声。
 
-大模型从编号列出的合法动作中选择。如果超时、返回非法动作或出错，会自动改由本地 AI 出牌。牌桌上的「AI 教练」按钮会用同一个大模型讲解当前局面。
-
-API Key 的存放位置：
-
-- 桌面端：系统钥匙串。
-- 手机端：App 私有目录。
-- 网页端：localStorage。网页端调用 Claude 时可以直接从浏览器发起请求；其他服务商可能有 CORS 限制，这种情况下请使用 App。
-
-## 功能速览
-
-- **记牌器**：牌桌右上角的按钮，按点数显示还没出现的牌（由 Rust 根据出牌记录计算）。
-- **回放与复盘**：对局结束后可以从结果窗口或首页的「最近对局」进入。回放时所有人的手牌都明牌显示；轮到你决策的那一步，会同时显示大师 AI 的选择，并标出「一致」或「有分歧」。回放数据只在整场比赛结束后才发给客户端，对局中无法借此作弊。
-- **中英双语**：在「设置 → 语言」切换。房间返回的错误使用稳定的错误码，客户端负责翻译。
-- **德州规则**：有人全下但不足一次完整加注时，已经行动过的玩家只能跟注或弃牌，不能再加注。
-
-## AI 强度（arena 自对弈，对手均为 Normal）
-
-| 游戏 | 对战 | 结果 |
-|---|---|---|
-| 争上游（4 人，20 场） | 大师 vs 普通 | 胜 15 负 5，总分 +82 |
-| 争上游（4 人，20 场） | 困难 vs 普通 | 总分 +30（胜场 10 比 10） |
-| 德州（单挑现金局，30 场 × 200 手） | 大师 vs 普通 | 胜 24 负 6，+36000 |
-| 德州（单挑现金局，30 场 × 200 手） | 困难 vs 普通 | 胜 19 负 11 |
-| 掼蛋（120 场，约 1400 局） | 大师 vs 普通 | 胜 66 负 54；每局平均升级 +0.090，同种子的普通对普通为 +0.070 |
-
-掼蛋的高难度目前的做法：牌局后段（手牌 ≤10 张且其他人 ≤14 张）启用 ISMCTS 搜索，模拟时用完整的启发式出牌，并以启发式的选择为锚点。调参实验表明，单纯改动启发式的参数都会变弱，普通难度的参数已经处于局部最优。所以大师相对普通只有小幅优势，统计上还不显著。
-
-`cargo run --release -p pc-games --bin arena -- guandan master normal 120` 会输出「每局升级差」，这个指标比只看整场胜负灵敏得多。
-
-## 已知限制
-
-- **Android**：已在本机安装 Android SDK 37 / NDK 29，并成功构建 arm64 Release APK（`pnpm tauri android build --apk --target aarch64`）；尚未在真机或模拟器上运行验证（当前没有连接的 Android 设备）。多播锁插件已随 APK 编译通过。
-- **iOS**：已在 Xcode 26.2 / iOS 26.2 模拟器上构建并运行验证（`pnpm tauri ios build --target aarch64-sim`）。真机安装需要 Apple 开发团队和签名证书（`bundle.iOS.developmentTeam` 或 `APPLE_DEVELOPMENT_TEAM`）。需要 xcodegen、CocoaPods 和 iOS 模拟器运行时。Tauri 2.12 在 iOS 上按安全区尺寸创建 WebView，`src-tauri/src/lib.rs` 的启动修正让它铺满窗口，安全区由 CSS `env(safe-area-inset-*)` 处理。
-- **掼蛋 AI**：大师相对普通只有小幅优势，统计上还不显著。要进一步提升，需要更深的改进，例如根据对手「不出」等行为推断手牌、学习型评估函数。
+项目使用 MIT 许可证。
