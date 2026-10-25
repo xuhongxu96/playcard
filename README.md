@@ -27,6 +27,8 @@ PlayCard 是一个跨平台的纸牌游戏合集。一个人在家可以和 AI �
 
 在线版适合单机试玩。因为 GitHub Pages 使用 HTTPS，浏览器会阻止连接局域网房间；局域网联机请用 App，或直接打开房主提供的网页。
 
+想在 NAS、树莓派或服务器上开一个无界面主机？Release 里也提供 macOS / Linux / Windows 的 `playcard-server`，用法见 [发布流程](docs/release.md)。
+
 ## 玩起来
 
 打开 App，首页就是牌桌入口。

@@ -79,6 +79,8 @@ cargo run --release -p pc-server -- --port 7878 --web apps/client/dist
 
 启动后会打印「加入」链接和带 host token 的「房主」链接。手机或浏览器可以直接打开加入链接。
 
+Release 里也会附带各平台的 `playcard-server` 二进制，可以直接在 NAS、树莓派或服务器上运行，不需要安装 Rust/Node。`--web` 指向构建好的 `apps/client/dist`；不传则只提供 WebSocket，App 可以加入，但浏览器客人拿不到网页客户端。
+
 ## 测试
 
 ```bash

@@ -41,6 +41,29 @@ Release 会包含：
 - `PlayCard_<version>_amd64.deb`
 - `PlayCard-ios-simulator.zip`
 - `PlayCard-android-arm64.apk`
+- `playcard-server-macos-universal`
+- `playcard-server-linux-x86_64`
+- `playcard-server-windows-x86_64.exe`
+
+## Server CLI
+
+Release 里也带无界面主机的二进制：
+
+- macOS：`playcard-server-macos-universal`（Apple Silicon + Intel）
+- Linux：`playcard-server-linux-x86_64`
+- Windows：`playcard-server-windows-x86_64.exe`
+
+用法：
+
+```bash
+./playcard-server --port 7878 --web <前端构建目录>
+```
+
+不传 `--web` 也可以开房间，App 客户端能直接连；浏览器客人需要有网页目录才能打开客户端。macOS/Linux 的原始二进制第一次运行时可能需要：
+
+```bash
+chmod +x playcard-server-macos-universal
+```
 
 ## 浏览器版（GitHub Pages）
 
