@@ -204,6 +204,9 @@ export const EN: Record<string, string> = {
     'The web version can join LAN rooms; to host, use the desktop/mobile app or run playcard-server.',
   '在线版使用 HTTPS，浏览器会阻止连接局域网 ws:// 房间；联机请使用 App，或让房主直接提供网页地址。':
     'The online build uses HTTPS, so browsers block LAN ws:// rooms. Use the app, or open the web page served directly by the host.',
+  '网页版适合快速试玩；下载 App 可局域网联机，体验更完整。':
+    'The web version is great for a quick game. Download the app for LAN multiplayer and the full experience.',
+  '下载 App': 'Download app',
   翻牌: 'Flop',
   翻牌前: 'Preflop',
   '获取中…': 'Fetching…',

@@ -14,6 +14,8 @@ const FANS: Record<string, CardCode[]> = {
   'texas-holdem': ['AS', 'KS', 'QS', 'JS', 'TS'],
 }
 
+const RELEASES_URL = 'https://github.com/xuhongxu96/playcard/releases/latest'
+
 export function Home({
   onJoin,
   onSettings,
@@ -65,6 +67,15 @@ export function Home({
             </button>
           </div>
         </div>
+
+        {!isTauri && (
+          <div className="panel row wrap" style={{ padding: '10px 14px', gap: 10, justifyContent: 'space-between' }}>
+            <span>{t('网页版适合快速试玩；下载 App 可局域网联机，体验更完整。')}</span>
+            <a className="btn small primary" href={RELEASES_URL} target="_blank" rel="noopener noreferrer">
+              ⬇ {t('下载 App')}
+            </a>
+          </div>
+        )}
 
         {recent.length === 0 && (
           <div className="panel row wrap" style={{ padding: '12px 16px', gap: 10, justifyContent: 'space-between' }}>

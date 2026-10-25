@@ -84,6 +84,9 @@ button {
   font: inherit;
   color: inherit;
 }
+a.btn {
+  text-decoration: none;
+}
 
 input,
 select {
