@@ -40,7 +40,7 @@ apps/client             React + Vite UI；src-tauri 是 Tauri 2 外壳（桌面 
 
 ## 开发
 
-需要：Rust（stable）、`wasm32-unknown-unknown` target、`wasm-pack`、Node 20+、pnpm。
+需要：Rust（stable）、`wasm32-unknown-unknown` target、`wasm-pack`、Node 20+、pnpm。Android 还需要 Android SDK 37 / NDK 29、JDK 21，并设置 `ANDROID_HOME`、`NDK_HOME`、`JAVA_HOME`。
 
 ```bash
 pnpm install
@@ -49,9 +49,12 @@ pnpm types         # 从 Rust 重新生成 apps/client/src/generated/*.ts
 pnpm dev           # 浏览器打开 http://localhost:5173
 pnpm tauri dev     # 桌面 App
 pnpm tauri android init && pnpm tauri android dev   # Android
+pnpm tauri android build --apk --target aarch64     # Android arm64 Release APK
 pnpm tauri ios init && pnpm tauri ios dev           # iOS 模拟器调试（需 Xcode）
 pnpm tauri ios build --target aarch64-sim           # iOS 模拟器 Release 包
 ```
+
+Android Release 包要使用局域网联机时，需在 `src-tauri/gen/android/app/build.gradle.kts` 的 release 构建类型中把 `usesCleartextTraffic` 设为 `true`，否则 `ws://` 连接会被系统拦截（`gen/` 不提交，重新 init 后需要再设一次）。
 
 无界面主机：
 
@@ -73,6 +76,20 @@ pnpm --filter client test:e2e                # Playwright：Chromium / WebKit / 
 
 - **前端整页测试**：直接在测试进程里运行 Rust 房间和 AI，像用户一样点完整局。
 - **E2E 测试**：任何页面报错、控制台错误或后台线程报错都会让测试失败；并检查离开牌桌后不再有声音。
+
+## CI 与发布
+
+`.github/workflows/ci.yml` 在 push 到 `main`、PR 和手动触发时构建五个平台：
+
+- macOS：universal DMG
+- Windows：MSI / NSIS 安装包
+- Linux：deb / AppImage
+- iOS：模拟器 App + 未签名 IPA（真机安装需要自行签名）
+- Android：arm64 APK（配置了签名 Secrets 时为 release；否则构建 debug APK）
+
+commit message 以 `release:` 开头时，五个平台构建成功后会创建 GitHub Release，tag 为 `v<tauri.conf.json 里的 version>`。发布前记得先更新版本号。
+
+Android release 签名使用仓库 Secrets：`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`。
 
 AI 擂台：
 
@@ -122,6 +139,6 @@ API Key 的存放位置：
 
 ## 已知限制
 
-- **Android**：多播锁插件（`apps/client/src-tauri/plugins/multicast`）已经写好，但这台开发机没有 Android SDK，还没有编译和真机验证。
+- **Android**：已在本机安装 Android SDK 37 / NDK 29，并成功构建 arm64 Release APK（`pnpm tauri android build --apk --target aarch64`）；尚未在真机或模拟器上运行验证（当前没有连接的 Android 设备）。多播锁插件已随 APK 编译通过。
 - **iOS**：已在 Xcode 26.2 / iOS 26.2 模拟器上构建并运行验证（`pnpm tauri ios build --target aarch64-sim`）。真机安装需要 Apple 开发团队和签名证书（`bundle.iOS.developmentTeam` 或 `APPLE_DEVELOPMENT_TEAM`）。需要 xcodegen、CocoaPods 和 iOS 模拟器运行时。Tauri 2.12 在 iOS 上按安全区尺寸创建 WebView，`src-tauri/src/lib.rs` 的启动修正让它铺满窗口，安全区由 CSS `env(safe-area-inset-*)` 处理。
 - **掼蛋 AI**：大师相对普通只有小幅优势，统计上还不显著。要进一步提升，需要更深的改进，例如根据对手「不出」等行为推断手牌、学习型评估函数。

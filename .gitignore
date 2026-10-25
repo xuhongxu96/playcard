@@ -8,3 +8,4 @@ apps/client/src-tauri/plugins/multicast/android/.tauri/
 apps/client/test-results/
 apps/client/playwright-report/
 apps/client/coverage/
+apps/client/src-tauri/plugins/multicast/android/build/

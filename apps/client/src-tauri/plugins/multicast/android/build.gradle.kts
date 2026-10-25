@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "app.playcard.multicast"
-    compileSdk = 34
+    compileSdk = 37
 
     defaultConfig {
         minSdk = 24
