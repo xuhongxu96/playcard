@@ -23,11 +23,15 @@ PlayCard 里每个座位都可以是人类、本地 AI，或者大模型玩家�
 
 - **Claude**：Messages API，默认模型 `claude-opus-5-5`。为了降低每步延迟，effort 用 `low`，并开启 server-side fallback。
 - **DeepSeek**：`https://api.deepseek.com`，默认模型 `deepseek-flash`。
-- **OpenCode Go**：`https://opencode.ai/zen/go/v1`。
+- **OpenCode Go**：`https://opencode.ai/zen/go/v1`。请求会带上稳定的 `x-opencode-session`，便于服务端优化路由和提示缓存；默认发送 `reasoning_effort: low`，在设置里选「关闭」可以让支持关闭思考的模型更快。
 - **OpenAI**：`https://api.openai.com/v1`。
 - **自定义**：任意 OpenAI 兼容服务。可以点「获取列表」，通过 `/models` 拉取可用模型。
 
-大模型只能从当前合法动作里选。超时、返回非法动作或接口出错时，会自动改由本地 AI 出牌，不会卡住牌局。
+每次决策都把固定的规则放在 system prompt，局面和候选动作放在 user prompt；同一局内的请求因此可以复用前缀缓存，Claude 还会显式标记可缓存块。OpenCode Go 的稳定 session 头也会帮助服务端命中缓存。
+
+每个座位只带最近 2 次自己的决定（动作 + 一句理由），不会把整局历史全部塞进上下文；这样既有连贯性，又不会让 prompt 越来越长。AI 教练会在同一场比赛内保留最近 3 轮问答，并复用同一个比赛级 session ID。
+
+大模型只能从当前合法动作里选。超时、返回非法动作或接口出错时，会自动改由本地 AI 出牌，不会卡住牌局；牌桌会弹出一次警告，说明哪个座位退回了本地 AI。
 
 牌桌上的 **AI 教练** 会用同一个模型解释当前局面；也可以直接问它「这手该怎么打」。
 

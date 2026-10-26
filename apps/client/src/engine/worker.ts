@@ -30,7 +30,7 @@ function schedule(job: Job) {
     queue.push(() => {
       if (!room) return
       const action = run_bot(JSON.stringify(job))
-      handle(room.bot_done(job.job, job.seat, action))
+      handle(room.bot_done(job.job, job.seat, action, undefined))
     })
     pump()
   }, botDelay + (job.pause_ms ?? 0))
@@ -64,7 +64,7 @@ self.onmessage = async (e: MessageEvent) => {
       pump()
       break
     case 'botDone':
-      queue.push(() => room && handle(room.bot_done(m.job, m.seat, JSON.stringify(m.action))))
+      queue.push(() => room && handle(room.bot_done(m.job, m.seat, JSON.stringify(m.action), m.summary)))
       pump()
       break
     case 'speed':

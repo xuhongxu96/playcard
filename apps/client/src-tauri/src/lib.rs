@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use pc_llm::LlmProfile;
+use pc_llm::{LlmProfile, LlmTurn};
 use pc_net::{discover, start_host, DiscoveredRoom, HostConfig, HostHandle, LocalSender, Profiles};
 use pc_protocol::ClientMsg;
 use pc_room::BotJob;
@@ -96,16 +96,33 @@ async fn discover_rooms() -> Vec<DiscoveredRoom> {
 #[tauri::command]
 async fn llm_decide(profile: LlmProfile, job: BotJob) -> Result<Value, String> {
     let plugin = pc_games::plugin(&job.game).ok_or("unknown game")?;
-    let ctx = plugin.llm_context(&job.view, job.seat).map_err(err)?.ok_or("nothing to decide")?;
-    let (action, _) = pc_llm::decide(&profile, &ctx).await.map_err(err)?;
-    Ok(action)
+    let Some(ctx) = plugin.llm_context(&job.view, job.seat).map_err(err)? else {
+        // A "ready for the next hand" phase has no model decision to make.
+        let action = pc_room::run_local_bot(&job, job.job.wrapping_mul(0x9e37_79b9));
+        return Ok(serde_json::json!({"action": action, "summary": null}));
+    };
+    let (action, choice) = pc_llm::decide_with_memory(&profile, &ctx, &job.memory, Some(&job.session))
+        .await
+        .map_err(err)?;
+    let summary = pc_llm::decision_summary(&ctx, &choice);
+    Ok(serde_json::json!({"action": action, "summary": summary}))
 }
 
 #[tauri::command]
-async fn llm_explain(profile: LlmProfile, game: String, view: Value, seat: u8, question: String) -> Result<String, String> {
+async fn llm_explain(
+    profile: LlmProfile,
+    game: String,
+    view: Value,
+    seat: u8,
+    question: String,
+    history: Vec<LlmTurn>,
+    session: Option<String>,
+) -> Result<String, String> {
     let plugin = pc_games::plugin(&game).ok_or("unknown game")?;
     let ctx = plugin.llm_context(&view, seat).map_err(err)?.ok_or("现在无需决策")?;
-    pc_llm::explain(&profile, &ctx, &question).await.map_err(err)
+    pc_llm::explain_with_history(&profile, &ctx, &question, &history, session.as_deref())
+        .await
+        .map_err(err)
 }
 
 #[tauri::command]

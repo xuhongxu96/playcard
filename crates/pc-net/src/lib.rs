@@ -26,7 +26,7 @@ use axum::routing::get;
 use axum::Router;
 use futures_util::{SinkExt, StreamExt};
 use pc_core::Level;
-use pc_llm::LlmProfile;
+use pc_llm::{LlmProfile, LlmTurn};
 use pc_protocol::{ClientId, ClientMsg, SeatKind, ServerMsg};
 use pc_room::{run_local_bot, BotJob, Input, Output, Room};
 use rand::Rng as _;
@@ -87,6 +87,8 @@ pub enum HostError {
 enum Cmd {
     Register(ClientId, mpsc::UnboundedSender<ServerMsg>),
     Input(Input),
+    /// Broadcast a non-fatal warning (e.g. an LLM seat fell back to local AI).
+    Notice(ServerMsg),
     /// Stop the room: drop every connection and ignore pending bot results.
     Shutdown,
 }
@@ -272,10 +274,10 @@ async fn handle_socket(socket: WebSocket, state: AppState) {
     while let Some(Ok(msg)) = stream.next().await {
         match msg {
             Message::Text(text) => match serde_json::from_str::<ClientMsg>(&text) {
-                Ok(ClientMsg::LlmExplain { id: request_id, profile, game, view, seat, question }) => {
+                Ok(ClientMsg::LlmExplain { id: request_id, profile, game, view, seat, question, history, session }) => {
                     let tx = out_tx.clone();
                     tokio::spawn(async move {
-                        let msg = match llm_explain(&profile, &game, &view, seat, &question).await {
+                        let msg = match llm_explain(&profile, &game, &view, seat, &question, &history, session.as_deref()).await {
                             Ok(text) => ServerMsg::LlmExplain { id: request_id, text: Some(text), error: None },
                             Err(error) => ServerMsg::LlmExplain { id: request_id, text: None, error: Some(error) },
                         };
@@ -321,6 +323,12 @@ async fn drive(
                 conns.insert(id, sender);
                 continue;
             }
+            Cmd::Notice(msg) => {
+                for sender in conns.values() {
+                    let _ = sender.send(msg.clone());
+                }
+                continue;
+            }
             Cmd::Input(i) => i,
             Cmd::Shutdown => return,
         };
@@ -344,12 +352,17 @@ async fn drive(
 
 async fn run_bot(job: BotJob, tx: mpsc::UnboundedSender<Cmd>, delay: Duration, profiles: Profiles) {
     let started = tokio::time::Instant::now();
-    let action = match &job.kind {
+    let (action, summary) = match &job.kind {
         SeatKind::Llm { profile, fallback } => {
             let profile = profiles.read().unwrap().get(profile).cloned();
             match llm_action(&job, profile).await {
-                Some(a) => a,
-                None => local(job.clone(), *fallback).await,
+                Ok((action, summary)) => (action, Some(summary)),
+                Err(LlmFallback::NotNeeded) => (local(job.clone(), *fallback).await, None),
+                Err(LlmFallback::Failed(e)) => {
+                    let notice = llm_fallback_notice(job.seat, &e);
+                    let _ = tx.send(Cmd::Notice(notice));
+                    (local(job.clone(), *fallback).await, None)
+                }
             }
         }
         _ => {
@@ -357,7 +370,7 @@ async fn run_bot(job: BotJob, tx: mpsc::UnboundedSender<Cmd>, delay: Duration, p
                 SeatKind::Bot { level } => level,
                 _ => Level::Normal,
             };
-            local(job.clone(), level).await
+            (local(job.clone(), level).await, None)
         }
     };
     let delay = delay + Duration::from_millis(job.pause_ms as u64);
@@ -365,7 +378,7 @@ async fn run_bot(job: BotJob, tx: mpsc::UnboundedSender<Cmd>, delay: Duration, p
     if elapsed < delay {
         tokio::time::sleep(delay - elapsed).await;
     }
-    let _ = tx.send(Cmd::Input(Input::BotDone { job: job.job, seat: job.seat, action }));
+    let _ = tx.send(Cmd::Input(Input::BotDone { job: job.job, seat: job.seat, action, summary }));
 }
 
 async fn local(mut job: BotJob, level: Level) -> serde_json::Value {
@@ -375,16 +388,36 @@ async fn local(mut job: BotJob, level: Level) -> serde_json::Value {
         .unwrap_or(serde_json::Value::Null)
 }
 
-async fn llm_action(job: &BotJob, profile: Option<LlmProfile>) -> Option<serde_json::Value> {
-    let profile = profile?;
-    let plugin = pc_games::plugin(&job.game)?;
-    let ctx = plugin.llm_context(&job.view, job.seat).ok()??;
-    match pc_llm::decide(&profile, &ctx).await {
-        Ok((action, _)) => Some(action),
-        Err(e) => {
-            eprintln!("llm seat {}: {e}; falling back to local bot", job.seat);
-            None
-        }
+async fn llm_action(job: &BotJob, profile: Option<LlmProfile>) -> Result<(serde_json::Value, String), LlmFallback> {
+    let plugin = pc_games::plugin(&job.game).ok_or_else(|| LlmFallback::Failed("未知游戏".into()))?;
+    let ctx = plugin
+        .llm_context(&job.view, job.seat)
+        .map_err(|e| LlmFallback::Failed(e.to_string()))?
+        .ok_or(LlmFallback::NotNeeded)?;
+    let profile = profile.ok_or_else(|| LlmFallback::Failed("找不到大模型配置".into()))?;
+    let (action, choice) = pc_llm::decide_with_memory(&profile, &ctx, &job.memory, Some(&job.session))
+        .await
+        .map_err(|e| LlmFallback::Failed(e.to_string()))?;
+    Ok((action, pc_llm::decision_summary(&ctx, &choice)))
+}
+
+/// Why an LLM seat did not produce a move.
+#[derive(Debug)]
+enum LlmFallback {
+    /// There is nothing for a model to decide (e.g. clicking "next hand").
+    /// A local bot handles it without alarming the table.
+    NotNeeded,
+    /// A real configuration, network or model failure worth a warning.
+    Failed(String),
+}
+
+/// Tell the table that an LLM seat could not decide and a local bot took over.
+fn llm_fallback_notice(seat: pc_core::Seat, reason: &str) -> ServerMsg {
+    let reason: String = reason.chars().take(160).collect();
+    ServerMsg::Notice {
+        code: "llmFallback".into(),
+        message: format!("座位 {} 的大模型调用失败，已改用本地 AI 出牌：{reason}", seat + 1),
+        args: vec![(seat + 1).to_string(), reason],
     }
 }
 
@@ -396,13 +429,17 @@ async fn llm_explain(
     view: &serde_json::Value,
     seat: pc_core::Seat,
     question: &str,
+    history: &[LlmTurn],
+    session: Option<&str>,
 ) -> Result<String, String> {
     let plugin = pc_games::plugin(game).ok_or_else(|| "unknown game".to_string())?;
     let ctx = plugin
         .llm_context(view, seat)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "现在无需讲解".to_string())?;
-    pc_llm::explain(profile, &ctx, question).await.map_err(|e| e.to_string())
+    pc_llm::explain_with_history(profile, &ctx, question, history, session)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
@@ -723,12 +760,15 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let j = job.job;
         run_bot(job, tx, delay, profiles).await;
-        match rx.recv().await {
-            Some(Cmd::Input(Input::BotDone { job, action, .. })) => {
-                assert_eq!(job, j);
-                action
+        loop {
+            match rx.recv().await {
+                Some(Cmd::Input(Input::BotDone { job, action, .. })) => {
+                    assert_eq!(job, j);
+                    return action;
+                }
+                Some(Cmd::Notice(_)) => continue,
+                _ => panic!("expected a bot result"),
             }
-            _ => panic!("expected a bot result"),
         }
     }
 
@@ -790,6 +830,47 @@ mod tests {
         let t = std::time::Instant::now();
         bot_result(paused, Duration::from_millis(40), missing).await;
         assert!(t.elapsed() >= Duration::from_millis(100), "{:?}", t.elapsed());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_broken_llm_seat_tells_the_table_before_falling_back() {
+        let job = job_for(SeatKind::Llm { profile: "fake".into(), fallback: Level::Easy });
+        let base = fake_llm(503, "overloaded".into()).await;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        run_bot(job.clone(), tx, Duration::ZERO, profiles_with(&base)).await;
+        match rx.recv().await {
+            Some(Cmd::Notice(ServerMsg::Notice { code, message, args })) => {
+                assert_eq!(code, "llmFallback");
+                assert_eq!(args[0], (job.seat + 1).to_string());
+                assert!(args[1].contains("503"), "the reason is included: {args:?}");
+                assert!(message.contains("本地 AI"), "{message}");
+            }
+            _ => panic!("expected a fallback notice"),
+        }
+        assert!(matches!(rx.try_recv(), Ok(Cmd::Input(Input::BotDone { .. }))), "the local move still arrives");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_llm_decision_carries_a_summary_for_memory() {
+        let base = fake_llm(200, json!({"choices": [{"message": {"content": "{\"choice\": 2, \"reason\": \"留大牌\"}"}}]}).to_string()).await;
+        let job = job_for(SeatKind::Llm { profile: "fake".into(), fallback: Level::Easy });
+        let profile = profiles_with(&base).read().unwrap().get("fake").cloned().unwrap();
+        let (_, summary) = llm_action(&job, Some(profile)).await.unwrap();
+        assert!(summary.contains("留大牌"), "{summary}");
+        assert!(summary.contains("（"), "the summary includes the chosen option label: {summary}");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_seat_with_nothing_to_decide_falls_back_silently() {
+        let mut job = job_for(SeatKind::Llm { profile: "fake".into(), fallback: Level::Easy });
+        // 争上游 has no model context for a seat whose turn it is not.
+        job.view["turn"] = json!(99);
+        let profile = pc_llm::presets()[2].clone();
+        assert!(matches!(llm_action(&job, Some(profile.clone())).await, Err(LlmFallback::NotNeeded)));
+
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        run_bot(job, tx, Duration::ZERO, profiles_with("http://127.0.0.1:1/v1")).await;
+        assert!(matches!(rx.recv().await, Some(Cmd::Input(Input::BotDone { .. }))), "no warning for a ready phase");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -863,6 +944,8 @@ mod tests {
             view: job.view,
             seat: job.seat,
             question: "What should I play?".into(),
+            history: vec![],
+            session: Some("coach-test".into()),
         };
         ws.send(TMsg::Text(serde_json::to_string(&req).unwrap().into())).await.unwrap();
 

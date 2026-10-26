@@ -127,7 +127,7 @@ mod tests {
                     Output::Send(_, m) => inbox.push(m),
                     Output::RunBot(job) => {
                         let action = run_local_bot(&job, job.job);
-                        queue.push(Input::BotDone { job: job.job, seat: job.seat, action });
+                        queue.push(Input::BotDone { job: job.job, seat: job.seat, action, summary: None });
                     }
                 }
             }

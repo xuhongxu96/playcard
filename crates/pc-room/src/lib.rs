@@ -22,7 +22,13 @@ pub enum Input {
     Connected(ClientId),
     Disconnected(ClientId),
     Message(ClientId, ClientMsg),
-    BotDone { job: u64, seat: Seat, action: Value },
+    BotDone {
+        job: u64,
+        seat: Seat,
+        action: Value,
+        /// Human-readable choice + reason from an LLM, kept as short memory.
+        summary: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -37,6 +43,12 @@ pub struct BotJob {
     /// (e.g. 掼蛋 进贡/还贡) before play continues.
     #[serde(default)]
     pub pause_ms: u32,
+    /// Match-scoped routing/caching key for this seat's LLM conversation.
+    #[serde(default)]
+    pub session: String,
+    /// The seat's own last few LLM decisions (label + one-line reason).
+    #[serde(default)]
+    pub memory: Vec<String>,
 }
 
 // Outputs are consumed immediately; boxing would only add allocations.
@@ -98,11 +110,18 @@ pub struct Room {
     held: HashMap<ClientId, Seat>,
     /// Pause for the next bot jobs (set by events that clients animate).
     pause_ms: u32,
+    /// Identifies the current match for LLM routing/caching.
+    match_session: String,
+    /// Short per-seat memory of recent LLM decisions.
+    llm_memory: HashMap<Seat, Vec<String>>,
     out: Vec<Output>,
 }
 
 /// How long clients take to animate a 进贡/还贡 exchange.
 const TRIBUTE_ANIMATION_MS: u32 = 2200;
+
+/// How many of a seat's own decisions are fed back into the next prompt.
+const LLM_MEMORY: usize = 2;
 
 fn bot_seat(level: Level) -> SeatInfo {
     SeatInfo { kind: SeatKind::Bot { level }, occupant: None, name: String::new(), connected: true }
@@ -133,6 +152,8 @@ impl Room {
             pending: HashMap::new(),
             held: HashMap::new(),
             pause_ms: 0,
+            match_session: String::new(),
+            llm_memory: HashMap::new(),
             out: Vec::new(),
         };
         room.resize_seats(game.meta().default_players as usize);
@@ -150,7 +171,7 @@ impl Room {
                     self.send(c, ServerMsg::Error { code: e.code.into(), message: e.message, args: e.args });
                 }
             }
-            Input::BotDone { job, seat, action } => self.bot_done(job, seat, action),
+            Input::BotDone { job, seat, action, summary } => self.bot_done(job, seat, action, summary),
         }
         self.schedule_bots();
         std::mem::take(&mut self.out)
@@ -190,6 +211,16 @@ impl Room {
         let ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.greeted).map(|(&id, _)| id).collect();
         for id in ids {
             self.send(id, ServerMsg::Room { room: room.clone() });
+        }
+    }
+
+    /// Tell everyone about a non-fatal problem (for example an LLM seat that
+    /// had to fall back to a local bot), so the table can show a warning.
+    fn broadcast_notice(&mut self, code: &str, message: String, args: Vec<String>) {
+        let msg = ServerMsg::Notice { code: code.into(), message, args };
+        let ids: Vec<ClientId> = self.clients.iter().filter(|(_, c)| c.greeted).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.send(id, msg.clone());
         }
     }
 
@@ -354,6 +385,8 @@ impl Room {
                     s.connected = true;
                 }
                 s.kind = kind;
+                // A different model/profile should not inherit the old seat's memory.
+                self.llm_memory.remove(&seat);
                 self.pending.remove(&seat);
                 self.broadcast_room();
             }
@@ -364,6 +397,8 @@ impl Room {
                 }
                 let seed: u64 = self.rng.gen();
                 self.match_rng = rng_from_seed(seed);
+                self.match_session = format!("{}:{seed:016x}", self.game.meta().id);
+                self.llm_memory.clear();
                 let session = self
                     .game
                     .new_session(&self.options, self.seats.len(), &mut self.match_rng)
@@ -385,6 +420,8 @@ impl Room {
             ClientMsg::Stop => {
                 self.require_host(c)?;
                 self.session = None;
+                self.match_session.clear();
+                self.llm_memory.clear();
                 self.pending.clear();
                 self.held.clear();
                 for s in &mut self.seats {
@@ -549,6 +586,8 @@ impl Room {
                 view: session.view(Some(seat)),
                 kind,
                 pause_ms: self.pause_ms,
+                session: format!("{}:{seat}", self.match_session),
+                memory: self.llm_memory.get(&seat).cloned().unwrap_or_default(),
             }));
         }
         if had_pause {
@@ -556,7 +595,7 @@ impl Room {
         }
     }
 
-    fn bot_done(&mut self, job: u64, seat: Seat, action: Value) {
+    fn bot_done(&mut self, job: u64, seat: Seat, action: Value, summary: Option<String>) {
         if self.pending.get(&seat) != Some(&job) {
             return; // stale (seat reconfigured or match restarted)
         }
@@ -564,11 +603,28 @@ impl Room {
         if !self.session.as_ref().is_some_and(|s| s.to_act().contains(&seat)) {
             return;
         }
-        if self.apply(seat, &action).is_err() {
+        let llm = matches!(self.seats.get(seat as usize).map(|s| &s.kind), Some(SeatKind::Llm { .. }));
+        if let Err(e) = self.apply(seat, &action) {
             // Misbehaving bot (e.g. a language model): fall back to a local one.
+            if llm {
+                let reason: String = e.to_string().chars().take(160).collect();
+                self.broadcast_notice(
+                    "llmFallback",
+                    format!("座位 {} 的大模型返回了无效动作，已改用本地 AI 出牌：{reason}", seat + 1),
+                    vec![(seat + 1).to_string(), reason],
+                );
+            }
             let Some(view) = self.session.as_ref().map(|s| s.view(Some(seat))) else { return };
             if let Ok(a) = self.game.bot_decide(&view, seat, Level::Normal, &mut self.rng) {
                 let _ = self.apply(seat, &a);
+            }
+        } else if llm {
+            if let Some(summary) = summary {
+                let entries = self.llm_memory.entry(seat).or_default();
+                entries.push(summary);
+                if entries.len() > LLM_MEMORY {
+                    entries.remove(0);
+                }
             }
         }
     }
@@ -669,7 +725,7 @@ mod tests {
                         Output::RunBot(job) if self.manual => self.jobs.push(job),
                         Output::RunBot(job) => {
                             let action = run_local_bot(&job, job.job);
-                            queue.push(Input::BotDone { job: job.job, seat: job.seat, action });
+                            queue.push(Input::BotDone { job: job.job, seat: job.seat, action, summary: None });
                         }
                     }
                 }
@@ -692,7 +748,7 @@ mod tests {
             }
             let job = self.jobs.remove(0);
             let action = run_local_bot(&job, job.job);
-            self.feed(Input::BotDone { job: job.job, seat: job.seat, action });
+            self.feed(Input::BotDone { job: job.job, seat: job.seat, action, summary: None });
             true
         }
         fn last_update(&self, c: ClientId) -> Option<&GameUpdate> {
@@ -875,7 +931,7 @@ mod tests {
         let n = h.inbox.len();
         h.msg(99, ClientMsg::LeaveSeat);
         h.feed(Input::Disconnected(99));
-        h.feed(Input::BotDone { job: 1, seat: 0, action: Value::Null });
+        h.feed(Input::BotDone { job: 1, seat: 0, action: Value::Null, summary: None });
         assert_eq!(h.inbox.len(), n);
     }
 
@@ -1202,9 +1258,9 @@ mod tests {
         let seq = h.seq();
 
         // Unknown job id.
-        h.feed(Input::BotDone { job: 999, seat: old.seat, action: action.clone() });
+        h.feed(Input::BotDone { job: 999, seat: old.seat, action: action.clone(), summary: None });
         // Seat out of range.
-        h.feed(Input::BotDone { job: old.job, seat: 42, action: action.clone() });
+        h.feed(Input::BotDone { job: old.job, seat: 42, action: action.clone(), summary: None });
         assert_eq!(h.seq(), seq);
 
         // Reconfiguring the seat makes the job stale and issues a new one.
@@ -1212,17 +1268,17 @@ mod tests {
         let new = h.jobs.last().unwrap().clone();
         assert_ne!(new.job, old.job);
         assert_eq!(new.kind, SeatKind::Bot { level: Level::Hard });
-        h.feed(Input::BotDone { job: old.job, seat: old.seat, action: action.clone() });
+        h.feed(Input::BotDone { job: old.job, seat: old.seat, action: action.clone(), summary: None });
         assert_eq!(h.seq(), seq, "stale job ignored");
-        h.feed(Input::BotDone { job: new.job, seat: new.seat, action: run_local_bot(&new, 1) });
+        h.feed(Input::BotDone { job: new.job, seat: new.seat, action: run_local_bot(&new, 1), summary: None });
         assert_eq!(h.seq(), seq + 1);
-        h.feed(Input::BotDone { job: new.job, seat: new.seat, action: run_local_bot(&new, 1) });
+        h.feed(Input::BotDone { job: new.job, seat: new.seat, action: run_local_bot(&new, 1), summary: None });
         assert_eq!(h.seq(), seq + 1, "a job only counts once");
 
         // A job for a seat that is no longer to act.
         let idle = (0..4).find(|s| !h.to_act().contains(s)).unwrap();
         h.room.pending.insert(idle, 4242);
-        h.feed(Input::BotDone { job: 4242, seat: idle, action: json!({"type": "pass"}) });
+        h.feed(Input::BotDone { job: 4242, seat: idle, action: json!({"type": "pass"}), summary: None });
         assert_eq!(h.seq(), seq + 1);
         assert!(!h.room.pending.contains_key(&idle));
 
@@ -1230,7 +1286,7 @@ mod tests {
         let outstanding = h.jobs.last().unwrap().clone();
         h.msg(1, ClientMsg::Start);
         let seq = h.seq();
-        h.feed(Input::BotDone { job: outstanding.job, seat: outstanding.seat, action: run_local_bot(&outstanding, 1) });
+        h.feed(Input::BotDone { job: outstanding.job, seat: outstanding.seat, action: run_local_bot(&outstanding, 1), summary: None });
         assert_eq!(h.seq(), seq);
         h.jobs.retain(|j| j.job > outstanding.job);
         h.play_out(5000);
@@ -1246,13 +1302,82 @@ mod tests {
         for bad in [json!({"type": "garbage"}), Value::Null, json!({"type": "play", "combo": "nope"})] {
             let job = h.jobs.remove(0);
             let seq = h.seq();
-            h.feed(Input::BotDone { job: job.job, seat: job.seat, action: bad.clone() });
+            h.feed(Input::BotDone { job: job.job, seat: job.seat, action: bad.clone(), summary: None });
             assert_eq!(h.seq(), seq + 1, "a local bot moved instead");
             let last = h.room.record.as_ref().unwrap().actions.last().unwrap();
             assert_eq!(last.seat, job.seat);
             assert_ne!(last.action, bad);
             assert_eq!(h.jobs.len(), 1, "play continues");
         }
+        h.play_out(5000);
+    }
+
+    #[test]
+    fn an_illegal_llm_move_warns_everyone() {
+        let mut h = Harness::manual(10);
+        h.hello(1, "房主", Some("host"));
+        configure(&mut h, "zhengshangyou", json!({"rounds": 1}), 4);
+        h.msg(1, ClientMsg::SetSeat { seat: 0, kind: SeatKind::Llm { profile: "p".into(), fallback: Level::Normal } });
+        for seat in 1..4 {
+            h.msg(1, ClientMsg::SetSeat { seat, kind: SeatKind::Llm { profile: "p".into(), fallback: Level::Normal } });
+        }
+        h.msg(1, ClientMsg::Start);
+        let job = h.jobs.remove(0);
+        h.feed(Input::BotDone { job: job.job, seat: job.seat, action: json!({"type": "garbage"}), summary: None });
+        let notice = h.inbox.iter().rev().find_map(|(_, m)| match m {
+            ServerMsg::Notice { code, args, .. } if code == "llmFallback" => Some((args[0].clone(), args.len())),
+            _ => None,
+        });
+        assert_eq!(notice, Some(((job.seat + 1).to_string(), 2)), "the table is told about the fallback");
+        h.play_out(5000);
+    }
+
+    #[test]
+    fn llm_jobs_carry_the_match_session_and_recent_decisions() {
+        let mut h = Harness::manual(11);
+        h.hello(1, "房主", Some("host"));
+        configure(&mut h, "zhengshangyou", json!({"rounds": 1}), 4);
+        for seat in 0..4 {
+            h.msg(1, ClientMsg::SetSeat { seat, kind: SeatKind::Llm { profile: "p".into(), fallback: Level::Normal } });
+        }
+        h.msg(1, ClientMsg::Start);
+        let job = h.jobs.remove(0);
+        let action = run_local_bot(&job, 1);
+        h.feed(Input::BotDone {
+            job: job.job,
+            seat: job.seat,
+            action,
+            summary: Some("出对子（压住下家）".into()),
+        });
+        assert_eq!(
+            h.room.llm_memory.get(&job.seat).map(Vec::as_slice),
+            Some(&["出对子（压住下家）".to_string()][..]),
+            "a successful LLM decision becomes short memory"
+        );
+        assert!(job.session.contains(':'), "jobs carry a match-scoped session: {}", job.session);
+        assert!(job.memory.is_empty(), "the first decision starts without memory");
+
+        // A later job sees the seat's memory and the same match session prefix.
+        let next_seat = h.room.session.as_ref().unwrap().to_act()[0];
+        h.room.llm_memory.insert(next_seat, vec!["上一次：出对子（压住下家）".into()]);
+        h.room.pending.clear();
+        h.room.out.clear();
+        h.room.schedule_bots();
+        let next = h
+            .room
+            .out
+            .iter()
+            .find_map(|o| match o {
+                Output::RunBot(j) if j.seat == next_seat => Some(j.clone()),
+                _ => None,
+            })
+            .expect("the next seat gets a job");
+        assert_eq!(next.memory, vec!["上一次：出对子（压住下家）".to_string()]);
+        assert_eq!(
+            next.session.split(':').next(),
+            job.session.split(':').next(),
+            "both jobs belong to the same match"
+        );
         h.play_out(5000);
     }
 
@@ -1335,7 +1460,7 @@ mod tests {
         // Outstanding jobs from the stopped match are ignored.
         let seq = h.seq();
         for j in std::mem::take(&mut h.jobs) {
-            h.feed(Input::BotDone { job: j.job, seat: j.seat, action: run_local_bot(&j, 0) });
+            h.feed(Input::BotDone { job: j.job, seat: j.seat, action: run_local_bot(&j, 0), summary: None });
         }
         assert_eq!(h.seq(), seq);
         h.msg(1, ClientMsg::Start);
@@ -1481,7 +1606,7 @@ mod tests {
         assert_eq!(run_local_bot(&job, 1), Value::Null, "a bot that can't decide yields null");
         // A null action is then replaced by the room's own fallback.
         let seq = h.seq();
-        h.feed(Input::BotDone { job: job.job, seat: job.seat, action: Value::Null });
+        h.feed(Input::BotDone { job: job.job, seat: job.seat, action: Value::Null, summary: None });
         assert_eq!(h.seq(), seq + 1);
     }
 
@@ -1588,7 +1713,7 @@ mod tests {
                 35..=49 if !h.jobs.is_empty() => {
                     let j = h.jobs.remove(rng.gen_range(0..h.jobs.len()));
                     let action = if rng.gen_bool(0.15) { json!({"type": "llm nonsense"}) } else { run_local_bot(&j, j.job) };
-                    h.feed(Input::BotDone { job: j.job, seat: j.seat, action });
+                    h.feed(Input::BotDone { job: j.job, seat: j.seat, action, summary: None });
                 }
                 50..=54 => h.msg(id, ClientMsg::TakeSeat { seat: rng.gen_range(0..7) }),
                 55..=57 => h.msg(id, ClientMsg::LeaveSeat),
@@ -1623,7 +1748,7 @@ mod tests {
                     h.msg(nid, ClientMsg::Action { action: json!({"type": "pass"}) });
                     h.msg(nid, ClientMsg::Start);
                 }
-                88..=89 => h.feed(Input::BotDone { job: rng.gen_range(0..next_id * 4), seat: rng.gen_range(0..10), action: json!(null) }),
+                88..=89 => h.feed(Input::BotDone { job: rng.gen_range(0..next_id * 4), seat: rng.gen_range(0..10), action: json!(null), summary: None }),
                 _ => {
                     while h.run_job() {}
                 }

@@ -76,6 +76,26 @@ function ProfileEditor({ profile, onDone }: { profile: LlmProfile; onDone: () =>
           </button>
         </div>
       </Field>
+      <Field
+        label={t('推理强度')}
+        hint={
+          p.kind === 'anthropic'
+            ? t('Claude 的 effort；低可以减少每步延迟')
+            : t('发送为 reasoning_effort；OpenCode Go 留空时用 low，选「关闭」最快；其他服务商留空用默认值')
+        }
+      >
+        <Seg
+          value={p.effort ?? ''}
+          onChange={(effort) => setP({ ...p, effort: effort || null })}
+          options={[
+            { value: '', label: t('默认') },
+            ...(p.kind === 'openAiCompatible' ? [{ value: 'none', label: t('关闭') }] : []),
+            { value: 'low', label: t('低') },
+            { value: 'medium', label: t('中') },
+            { value: 'high', label: t('高') },
+          ]}
+        />
+      </Field>
       {status && <div className="muted" style={{ fontSize: 12 }}>{status}</div>}
       <div className="row" style={{ justifyContent: 'flex-end' }}>
         <button

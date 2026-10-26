@@ -72,17 +72,22 @@ describe('localConnection', () => {
     const view = JSON.parse(wasm_session_view())
     w.emit({ type: 'llm', job: { job: 5, seat: view.seat, game: 'zhengshangyou', view: view.view, kind: { type: 'llm', profile: 'none', fallback: 'easy' } } })
     await vi.waitFor(() => expect(w.posted.at(-1)).toMatchObject({ type: 'botDone', job: 5, seat: view.seat }))
+    expect(h.onMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'notice', code: 'llmFallback', args: [String(view.seat + 1), expect.stringContaining('未找到大模型配置')] }),
+    )
     conn.close()
     expect(w.terminated).toBe(true)
   })
 
   it('uses the language model when configured', async () => {
-    const spy = vi.spyOn(wasm, 'llmDecide').mockResolvedValue({ type: 'pass' })
+    const spy = vi.spyOn(wasm, 'llmDecide').mockResolvedValue({ action: { type: 'pass' }, summary: '过牌（等一手）' })
     const profile = { id: 'p', name: 'P', kind: 'anthropic' as const, baseUrl: '', model: 'm', apiKey: 'k', effort: null, workspaceId: null, timeoutSecs: 5 }
     localConnection(handlers(), { name: 'r', botDelay: 0, profiles: () => [profile] })
     const w = FakeWorker.last!
     w.emit({ type: 'llm', job: { job: 9, seat: 1, game: 'zhengshangyou', view: {}, kind: { type: 'llm', profile: 'p', fallback: 'easy' } } })
-    await vi.waitFor(() => expect(w.posted.at(-1)).toEqual({ type: 'botDone', job: 9, seat: 1, action: { type: 'pass' } }))
+    await vi.waitFor(() =>
+      expect(w.posted.at(-1)).toEqual({ type: 'botDone', job: 9, seat: 1, action: { type: 'pass' }, summary: '过牌（等一手）' }),
+    )
     spy.mockRestore()
   })
 })

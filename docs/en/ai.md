@@ -23,11 +23,17 @@ Built-in presets:
 
 - **Claude**: Messages API, default model `claude-opus-5-5`. Effort is set to `low` for lower latency, with server-side fallback enabled.
 - **DeepSeek**: `https://api.deepseek.com`, default model `deepseek-flash`.
-- **OpenCode Go**: `https://opencode.ai/zen/go/v1`.
+- **OpenCode Go**: `https://opencode.ai/zen/go/v1`. Requests carry a stable `x-opencode-session` so the service can optimize routing and prompt caching; `reasoning_effort: low` is sent by default. Choose **Off** in Settings to make models that support it skip thinking.
+
+In both cases you can change **Reasoning effort** per profile: lower values make each move faster, higher values may play better.
 - **OpenAI**: `https://api.openai.com/v1`.
 - **Custom**: any OpenAI-compatible service. Use **Fetch list** to load models from `/models`.
 
-An LLM may only choose from the currently legal actions. If it times out, returns an illegal action or errors, a local AI takes over so the game never stalls.
+Each decision keeps the stable rules in the system prompt and only the position and candidate moves in the user prompt, so repeated requests can reuse a prefix cache; Claude also gets an explicit cache breakpoint. OpenCode Go's stable session header helps its routing cache as well.
+
+Each seat carries only its own last 2 decisions (action + one-line reason), not the whole match history, so prompts stay bounded while keeping some continuity. The AI coach keeps the last 3 Q&A turns within the same match and reuses one match-level session ID.
+
+An LLM may only choose from the currently legal actions. If it times out, returns an illegal action or errors, a local AI takes over so the game never stalls; the table shows a warning once, naming the seat that fell back.
 
 The **AI coach** button on the table uses the same model to explain the current position, or answer a specific question.
 

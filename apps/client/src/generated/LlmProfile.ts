@@ -8,7 +8,9 @@ export type LlmProfile = { id: string, name: string, kind: ProviderKind,
  */
 baseUrl: string, model: string, apiKey: string, 
 /**
- * Claude only: `low` keeps per-move latency down.
+ * Reasoning effort. Claude maps this to `output_config.effort`;
+ * OpenAI-compatible providers get it as `reasoning_effort`
+ * (`none` disables thinking on OpenCode Go where supported).
  */
 effort: string | null, 
 /**

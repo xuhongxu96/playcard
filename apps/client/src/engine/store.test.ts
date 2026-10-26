@@ -68,6 +68,43 @@ describe('session store (remote)', () => {
     ])
   })
 
+  it('warns once per seat when an LLM falls back to the local AI', () => {
+    vi.useFakeTimers()
+    useSession.getState().joinRemote('ws://n/ws')
+    const room = { name: 'r', game: {}, options: {}, seats: [], started: true, host: 1, clients: [] }
+    ws().receive({ type: 'room', room })
+    const notice = { type: 'notice', code: 'llmFallback', message: 'x', args: ['3', 'HTTP 503'] }
+    ws().receive(notice)
+    expect(useSession.getState().toasts.at(-1)).toMatchObject({
+      kind: 'warning',
+      text: '座位 3 的大模型调用失败，已改用本地 AI 出牌：HTTP 503',
+    })
+    ws().receive(notice)
+    expect(useSession.getState().toasts.filter((t) => t.kind === 'warning')).toHaveLength(1)
+    // A new match starts with a clean slate and warns again.
+    ws().receive({ type: 'room', room: { ...room, started: false } })
+    ws().receive({ type: 'room', room })
+    ws().receive(notice)
+    expect(useSession.getState().toasts.filter((t) => t.kind === 'warning')).toHaveLength(2)
+    vi.useRealTimers()
+  })
+
+  it('starts a new coach session for each match', () => {
+    useSession.getState().joinRemote('ws://s/ws')
+    const room = { name: 'r', game: {}, options: {}, seats: [], started: true, host: 1, clients: [] }
+    ws().receive({ type: 'room', room })
+    const first = useSession.getState().matchSession
+    expect(first).toBeTruthy()
+    ws().receive({ type: 'room', room })
+    expect(useSession.getState().matchSession).toBe(first)
+    ws().receive({ type: 'room', room: { ...room, started: false } })
+    expect(useSession.getState().matchSession).toBe('')
+    ws().receive({ type: 'room', room })
+    const second = useSession.getState().matchSession
+    expect(second).toBeTruthy()
+    expect(second).not.toBe(first)
+  })
+
   it('works when session storage is unavailable', () => {
     const get = vi.spyOn(sessionStorage, 'getItem').mockImplementation(() => {
       throw new Error('blocked')

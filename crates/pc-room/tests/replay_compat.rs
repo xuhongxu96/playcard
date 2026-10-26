@@ -45,7 +45,7 @@ fn record(game: &str, players: u8, options: Value) -> (ReplayData, Value) {
                 Output::Send(..) => {}
                 Output::RunBot(job) => {
                     let action = run_local_bot(&job, job.job);
-                    queue.push(Input::BotDone { job: job.job, seat: job.seat, action });
+                    queue.push(Input::BotDone { job: job.job, seat: job.seat, action, summary: None });
                 }
             }
         }

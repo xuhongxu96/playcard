@@ -4,6 +4,7 @@
 import type { ClientMsg } from '../generated/ClientMsg'
 import type { ServerMsg } from '../generated/ServerMsg'
 import type { LlmProfile } from '../generated/LlmProfile'
+import type { LlmTurn } from '../generated/LlmTurn'
 import type { Connection } from './connection'
 
 type Result = string | string[]
@@ -35,10 +36,12 @@ export function remoteLlmExplain(
   view: unknown,
   seat: number,
   question: string,
+  history: LlmTurn[],
+  session: string | null,
 ): Promise<string> {
   return request(
     conn,
-    (id) => ({ type: 'llmExplain', id, profile, game, view: view as never, seat, question }),
+    (id) => ({ type: 'llmExplain', id, profile, game, view: view as never, seat, question, history, session }),
     profile.timeoutSecs,
   )
 }
@@ -57,4 +60,15 @@ export function handleLlmResponse(m: ServerMsg): boolean {
   if (m.error) item.reject(new Error(m.error))
   else item.resolve(m.type === 'llmExplain' ? m.text ?? '' : m.models)
   return true
+}
+
+/** A notice for the table when an LLM seat is played by a local bot instead. */
+export function llmFallbackNotice(seat: number, error: unknown): ServerMsg {
+  const reason = String(error).slice(0, 160)
+  return {
+    type: 'notice',
+    code: 'llmFallback',
+    message: `座位 ${seat + 1} 的大模型调用失败，已改用本地 AI 出牌：${reason}`,
+    args: [String(seat + 1), reason],
+  }
 }

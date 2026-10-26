@@ -60,12 +60,20 @@ describe('in the app', () => {
   })
 
   it('LLM jobs and model lists go through the native side', async () => {
-    invoke.mockImplementation(async (cmd: string) => (cmd === 'llm_decide' ? { type: 'pass' } : cmd === 'discover_rooms' ? [{ name: 'r', addrs: ['1.1.1.1'], port: 1 }] : []))
+    invoke.mockImplementation(async (cmd: string) =>
+      cmd === 'llm_decide'
+        ? { action: { type: 'pass' }, summary: '过牌（等一手）' }
+        : cmd === 'discover_rooms'
+          ? [{ name: 'r', addrs: ['1.1.1.1'], port: 1 }]
+          : [],
+    )
     const { localConnection, discoverRooms } = await import('./connection')
     localConnection({ onMessage: vi.fn(), onStatus: vi.fn() }, { name: 'r', botDelay: 0, profiles: () => [profile] })
     const w = FakeWorker.last!
     w.emit({ type: 'llm', job: { job: 1, seat: 2, game: 'x', view: {}, kind: { type: 'llm', profile: 'p', fallback: 'easy' } } })
-    await vi.waitFor(() => expect(w.posted.at(-1)).toEqual({ type: 'botDone', job: 1, seat: 2, action: { type: 'pass' } }))
+    await vi.waitFor(() =>
+      expect(w.posted.at(-1)).toEqual({ type: 'botDone', job: 1, seat: 2, action: { type: 'pass' }, summary: '过牌（等一手）' }),
+    )
     expect(await discoverRooms()).toHaveLength(1)
   })
 

@@ -3,6 +3,7 @@
 import init, * as w from '../wasm/pkg/pc_wasm.js'
 import type { GameMeta } from '../generated/GameMeta'
 import type { LlmProfile } from '../generated/LlmProfile'
+import type { LlmTurn } from '../generated/LlmTurn'
 
 let ready: Promise<void> | null = null
 let loaded = false
@@ -30,11 +31,24 @@ export function query<T>(game: string, view: unknown, q: unknown): T | null {
 export const catalog = (): GameMeta[] => JSON.parse(w.catalog())
 export const defaultOptions = (game: string): Record<string, unknown> => JSON.parse(w.default_options(game))
 export const llmPresets = (): LlmProfile[] => JSON.parse(w.llm_presets())
+export interface LlmDecision {
+  action: unknown
+  summary: string | null
+}
+
 export const runBot = (job: unknown): unknown => JSON.parse(w.run_bot(JSON.stringify(job)))
-export const llmDecide = async (profile: LlmProfile, job: unknown): Promise<unknown> =>
+export const llmDecide = async (profile: LlmProfile, job: unknown): Promise<LlmDecision> =>
   JSON.parse(await w.llm_decide(JSON.stringify(profile), JSON.stringify(job)))
-export const llmExplain = (profile: LlmProfile, game: string, view: unknown, seat: number, question: string) =>
-  w.llm_explain(JSON.stringify(profile), game, JSON.stringify(view), seat, question)
+export const llmExplain = (
+  profile: LlmProfile,
+  game: string,
+  view: unknown,
+  seat: number,
+  question: string,
+  history: LlmTurn[],
+  session: string | null,
+) =>
+  w.llm_explain(JSON.stringify(profile), game, JSON.stringify(view), seat, question, JSON.stringify(history), session ?? undefined)
 export const llmListModels = async (profile: LlmProfile): Promise<string[]> =>
   JSON.parse(await w.llm_list_models(JSON.stringify(profile)))
 

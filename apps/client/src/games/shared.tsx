@@ -4,6 +4,7 @@ import { motion } from 'framer-motion'
 import type { Combo } from '../generated/Combo'
 import { comboName } from './ClimbingTable'
 import type { RoomInfo } from '../generated/RoomInfo'
+import type { LlmTurn } from '../generated/LlmTurn'
 import { EMOTE_PREFIX, useSession } from '../engine/store'
 import { useSettings } from '../engine/settings'
 import { invoke, isTauri } from '../engine/platform'
@@ -69,22 +70,32 @@ export function CoachButton({ game, view, seat, disabled }: { game: string; view
   const profiles = useSettings((s) => s.profiles)
   const mode = useSession((s) => s.mode)
   const conn = useSession((s) => s.conn)
+  const matchSession = useSession((s) => s.matchSession)
   const [answer, setAnswer] = useState<string | null>(null)
+  const [history, setHistory] = useState<LlmTurn[]>([])
   const [busy, setBusy] = useState(false)
   const profile = profiles.find((p) => p.apiKey && p.model)
+  const session = matchSession ? `${matchSession}:${seat}` : null
+  // A new match, or a different seat, starts a fresh coach conversation.
+  useEffect(() => {
+    setHistory([])
+    setAnswer(null)
+  }, [matchSession, seat])
   if (!profile || disabled) return null
   const ask = async () => {
     setBusy(true)
     setAnswer(t('思考中…'))
     const question = t('现在这手该怎么打？请给出建议和理由。')
+    const turns = history.slice(-6)
     try {
       const text =
         mode === 'remote' && conn
-          ? await remoteLlmExplain(conn, profile, game, view, seat, question)
+          ? await remoteLlmExplain(conn, profile, game, view, seat, question, turns, session)
           : isTauri
-            ? await invoke<string>('llm_explain', { profile, game, view, seat, question })
-            : await llmExplain(profile, game, view, seat, question)
+            ? await invoke<string>('llm_explain', { profile, game, view, seat, question, history: turns, session })
+            : await llmExplain(profile, game, view, seat, question, turns, session)
       setAnswer(text)
+      setHistory((h) => [...h, { role: 'user', content: question }, { role: 'assistant', content: text }].slice(-6))
     } catch (e) {
       setAnswer(t('暂时无法讲解：{e}', { e: String(e) }))
     } finally {

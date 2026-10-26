@@ -41,28 +41,44 @@ pub fn run_bot(job: &str) -> Result<String, JsError> {
     Ok(pc_room::run_local_bot(&job, job.job.wrapping_mul(0x9e37_79b9)).to_string())
 }
 
-/// Ask a language model to decide a bot job; resolves to the action JSON.
+/// Ask a language model to decide a bot job; resolves to
+/// `{"action": ..., "summary": "..."}` (summary may be null).
 #[wasm_bindgen]
 pub async fn llm_decide(profile: String, job: String) -> Result<String, JsError> {
     let profile: pc_llm::LlmProfile = serde_json::from_str(&profile).map_err(js_err)?;
     let job: BotJob = serde_json::from_str(&job).map_err(js_err)?;
     let plugin = pc_games::plugin(&job.game).ok_or_else(|| js_err("unknown game"))?;
-    let ctx = plugin
-        .llm_context(&job.view, job.seat)
-        .map_err(js_err)?
-        .ok_or_else(|| js_err("nothing to decide"))?;
-    let (action, _) = pc_llm::decide(&profile, &ctx).await.map_err(js_err)?;
-    Ok(action.to_string())
+    let Some(ctx) = plugin.llm_context(&job.view, job.seat).map_err(js_err)? else {
+        // A "ready for the next hand" phase has no model decision to make.
+        let action = pc_room::run_local_bot(&job, job.job.wrapping_mul(0x9e37_79b9));
+        return Ok(json!({"action": action, "summary": null}).to_string());
+    };
+    let (action, choice) = pc_llm::decide_with_memory(&profile, &ctx, &job.memory, Some(&job.session))
+        .await
+        .map_err(js_err)?;
+    let summary = pc_llm::decision_summary(&ctx, &choice);
+    Ok(json!({"action": action, "summary": summary}).to_string())
 }
 
 /// Ask a language model to explain the current situation for `seat`.
 #[wasm_bindgen]
-pub async fn llm_explain(profile: String, game: String, view: String, seat: u8, question: String) -> Result<String, JsError> {
+pub async fn llm_explain(
+    profile: String,
+    game: String,
+    view: String,
+    seat: u8,
+    question: String,
+    history: String,
+    session: Option<String>,
+) -> Result<String, JsError> {
     let profile: pc_llm::LlmProfile = serde_json::from_str(&profile).map_err(js_err)?;
     let plugin = pc_games::plugin(&game).ok_or_else(|| js_err("unknown game"))?;
     let view: Value = serde_json::from_str(&view).map_err(js_err)?;
+    let history: Vec<pc_llm::LlmTurn> = serde_json::from_str(&history).map_err(js_err)?;
     let ctx = plugin.llm_context(&view, seat).map_err(js_err)?.ok_or_else(|| js_err("现在无需决策"))?;
-    pc_llm::explain(&profile, &ctx, &question).await.map_err(js_err)
+    pc_llm::explain_with_history(&profile, &ctx, &question, &history, session.as_deref())
+        .await
+        .map_err(js_err)
 }
 
 #[wasm_bindgen]
@@ -113,9 +129,10 @@ impl LocalRoom {
         Ok(outputs(self.room.handle(Input::Message(client as ClientId, msg))))
     }
 
-    pub fn bot_done(&mut self, job: f64, seat: u8, action: &str) -> Result<String, JsError> {
+    pub fn bot_done(&mut self, job: f64, seat: u8, action: &str, summary: Option<String>) -> Result<String, JsError> {
         let action: Value = serde_json::from_str(action).map_err(js_err)?;
-        Ok(outputs(self.room.handle(Input::BotDone { job: job as u64, seat: seat as Seat, action })))
+        let summary = summary.filter(|s| !s.is_empty());
+        Ok(outputs(self.room.handle(Input::BotDone { job: job as u64, seat: seat as Seat, action, summary })))
     }
 }
 

@@ -9,7 +9,8 @@ import type { ClientMsg } from '../generated/ClientMsg'
 import type { ServerMsg } from '../generated/ServerMsg'
 import type { LlmProfile } from '../generated/LlmProfile'
 import { invoke, isTauri, listen } from './platform'
-import { llmDecide, runBot, wasmReady } from './wasm'
+import { llmDecide, runBot, wasmReady, type LlmDecision } from './wasm'
+import { llmFallbackNotice } from './llm'
 
 export type ConnStatus = 'connecting' | 'open' | 'reconnecting' | 'closed'
 export type Mode = 'local' | 'remote' | 'host'
@@ -35,16 +36,17 @@ interface LlmJob {
 }
 
 /** Decide an LLM seat's move; falls back to the local bot on any failure. */
-async function decideLlm(job: LlmJob, profiles: LlmProfile[]): Promise<unknown> {
+async function decideLlm(job: LlmJob, profiles: LlmProfile[], onFallback: (error: unknown) => void): Promise<LlmDecision> {
   const profile = profiles.find((p) => p.id === job.kind.profile)
   try {
     if (!profile) throw new Error(`未找到大模型配置 ${job.kind.profile}`)
-    if (isTauri) return await invoke('llm_decide', { profile, job })
+    if (isTauri) return await invoke<LlmDecision>('llm_decide', { profile, job })
     return await llmDecide(profile, job)
   } catch (e) {
     console.warn('LLM failed, using local bot:', e)
+    onFallback(e)
     await wasmReady()
-    return runBot({ ...job, kind: { type: 'bot', level: job.kind.fallback } })
+    return { action: runBot({ ...job, kind: { type: 'bot', level: job.kind.fallback } }), summary: null }
   }
 }
 
@@ -59,8 +61,8 @@ export function localConnection(
     if (m.type === 'ready') h.onStatus('open')
     else if (m.type === 'server') h.onMessage(m.msg as ServerMsg)
     else if (m.type === 'llm') {
-      void decideLlm(m.job, opts.profiles()).then((action) =>
-        worker.postMessage({ type: 'botDone', job: m.job.job, seat: m.job.seat, action }),
+      void decideLlm(m.job, opts.profiles(), (e) => h.onMessage(llmFallbackNotice(m.job.seat, e))).then((decision) =>
+        worker.postMessage({ type: 'botDone', job: m.job.job, seat: m.job.seat, action: decision.action, summary: decision.summary }),
       )
     }
   }

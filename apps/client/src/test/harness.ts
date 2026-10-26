@@ -17,7 +17,7 @@ export function inProcessRoom(onMessage: (m: ServerMsg) => void, token: string, 
         setTimeout(() => {
           if (closed) return
           const action = run_bot(JSON.stringify(job))
-          handle(room.bot_done(job.job, job.seat, action))
+          handle(room.bot_done(job.job, job.seat, action, undefined))
         }, botDelay)
       }
     }

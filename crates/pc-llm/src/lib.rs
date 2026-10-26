@@ -13,6 +13,7 @@
 use pc_core::LlmContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::hash::{Hash, Hasher};
 use ts_rs::TS;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -36,7 +37,9 @@ pub struct LlmProfile {
     pub model: String,
     #[serde(default)]
     pub api_key: String,
-    /// Claude only: `low` keeps per-move latency down.
+    /// Reasoning effort. Claude maps this to `output_config.effort`;
+    /// OpenAI-compatible providers get it as `reasoning_effort`
+    /// (`none` disables thinking on OpenCode Go where supported).
     #[serde(default)]
     pub effort: Option<String>,
     /// Claude only: required for API keys not scoped to a workspace.
@@ -68,7 +71,7 @@ pub fn presets() -> Vec<LlmProfile> {
         p("claude", "Claude", ProviderKind::Anthropic, "https://api.anthropic.com", "claude-opus-5-5", Some("low")),
         p("deepseek", "DeepSeek", ProviderKind::OpenAiCompatible, "https://api.deepseek.com", "deepseek-flash", None),
         p("openai", "OpenAI", ProviderKind::OpenAiCompatible, "https://api.openai.com/v1", "", None),
-        p("opencode-go", "OpenCode Go", ProviderKind::OpenAiCompatible, "https://opencode.ai/zen/go/v1", "", None),
+        p("opencode-go", "OpenCode Go", ProviderKind::OpenAiCompatible, "https://opencode.ai/zen/go/v1", "", Some("low")),
         p("custom", "自定义 (OpenAI 兼容)", ProviderKind::OpenAiCompatible, "http://localhost:11434/v1", "", None),
     ]
 }
@@ -101,12 +104,40 @@ pub struct Choice {
     pub reason: String,
 }
 
+/// One message in a coach conversation. `role` is `user` or `assistant`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export)]
+#[serde(rename_all = "camelCase")]
+pub struct LlmTurn {
+    pub role: String,
+    pub content: String,
+}
+
+impl LlmTurn {
+    pub fn user(content: impl Into<String>) -> Self {
+        Self { role: "user".into(), content: content.into() }
+    }
+    pub fn assistant(content: impl Into<String>) -> Self {
+        Self { role: "assistant".into(), content: content.into() }
+    }
+}
+
 const SYSTEM: &str = "你是一名冷静、精于计算的顶级牌手，在线上牌局中为自己的座位做决定。\
 仔细阅读规则与局面，权衡记牌、对手剩余牌数与队友配合，然后从给定的编号选项中选择最好的一个。\
 只输出一个 JSON 对象，例如 {\"choice\": 3, \"reason\": \"一句中文理由\"}，不要输出其他内容。";
 
+const COACH: &str = "你是一名耐心的牌类教练。用简洁的中文回答，给出具体建议与理由，不超过200字。";
+
+/// How many previous messages (3 Q&A pairs) a coach request may carry.
+const COACH_HISTORY_MESSAGES: usize = 6;
+
 pub fn prompt(ctx: &LlmContext) -> String {
-    let mut s = format!("规则：\n{}\n\n局面：\n{}\n\n可选动作：\n", ctx.rules, ctx.situation);
+    format!("规则：\n{}\n\n{}", ctx.rules, situation_prompt(ctx))
+}
+
+/// The volatile part of a decision prompt: position + legal options.
+fn situation_prompt(ctx: &LlmContext) -> String {
+    let mut s = format!("局面：\n{}\n\n可选动作：\n", ctx.situation);
     for (i, o) in ctx.options.iter().enumerate() {
         s.push_str(&format!("{i}. {}\n", o.label));
     }
@@ -114,12 +145,66 @@ pub fn prompt(ctx: &LlmContext) -> String {
     s
 }
 
+/// A bounded memory of the seat's own recent decisions. Two entries is
+/// enough for continuity without turning each request into a long transcript.
+fn decision_prompt(ctx: &LlmContext, memory: &[String]) -> String {
+    if memory.is_empty() {
+        return situation_prompt(ctx);
+    }
+    let mut s = String::from("你最近的决定（供参考，不要重复已完成的动作）：\n");
+    for (i, item) in memory.iter().enumerate() {
+        s.push_str(&format!("{}. {}\n", i + 1, item));
+    }
+    s.push('\n');
+    s.push_str(&situation_prompt(ctx));
+    s
+}
+
+/// A human-readable line for the room's short decision memory.
+pub fn decision_summary(ctx: &LlmContext, choice: &Choice) -> String {
+    let label = ctx.options.get(choice.index).map(|o| o.label.as_str()).unwrap_or("?");
+    let reason: String = choice.reason.trim().chars().take(120).collect();
+    if reason.is_empty() {
+        label.to_string()
+    } else {
+        format!("{label}（{reason}）")
+    }
+}
+
+/// Keep the game rules in the system block: it is identical on every move,
+/// so providers with prefix caching can reuse it instead of re-reading it.
+fn rules_system(base: &str, rules: &str) -> String {
+    format!("{base}\n\n规则：\n{rules}")
+}
+
 fn client(profile: &LlmProfile) -> Result<reqwest::Client, LlmError> {
-    let builder = reqwest::Client::builder();
-    #[cfg(not(target_arch = "wasm32"))]
-    let builder = builder.timeout(std::time::Duration::from_secs(profile.timeout_secs.max(5)));
     let _ = profile;
-    Ok(builder.build()?)
+    // Reuse one client (and its connection pool) across moves. Building a
+    // fresh client per request forces a new DNS lookup and TLS handshake,
+    // which can dominate latency when talking to a remote provider.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::sync::OnceLock;
+        static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+        Ok(CLIENT.get_or_init(reqwest::Client::new).clone())
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(reqwest::Client::builder().build()?)
+    }
+}
+
+/// Apply the profile's timeout per request (the shared client has none).
+fn with_timeout(req: reqwest::RequestBuilder, profile: &LlmProfile) -> reqwest::RequestBuilder {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        req.timeout(std::time::Duration::from_secs(profile.timeout_secs.max(5)))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = profile;
+        req
+    }
 }
 
 async fn check(resp: reqwest::Response) -> Result<Value, LlmError> {
@@ -131,8 +216,51 @@ async fn check(resp: reqwest::Response) -> Result<Value, LlmError> {
     Ok(resp.json().await?)
 }
 
-/// One completion: system + user prompt → text.
+/// OpenCode Go asks clients for a stable session ID in `x-opencode-session`
+/// so it can route requests and optimize prompt caching. Use the profile's
+/// identity so every move in the same seat/conversation shares a session.
+fn is_opencode(profile: &LlmProfile) -> bool {
+    profile.id == "opencode-go" || profile.base_url.to_ascii_lowercase().contains("opencode.ai")
+}
+
+fn opencode_session(profile: &LlmProfile, session: Option<&str>) -> Option<String> {
+    if !is_opencode(profile) {
+        return None;
+    }
+    let base = profile.base_url.to_ascii_lowercase();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    profile.id.hash(&mut h);
+    base.hash(&mut h);
+    profile.model.hash(&mut h);
+    if let Some(session) = session.filter(|s| !s.is_empty()) {
+        session.hash(&mut h);
+    }
+    Some(format!("playcard-{:016x}", h.finish()))
+}
+
+/// Explicit effort wins; OpenCode Go defaults to `low` so existing profiles
+/// also stop over-thinking every move.
+fn reasoning_effort(profile: &LlmProfile) -> Option<&str> {
+    profile
+        .effort
+        .as_deref()
+        .filter(|e| !e.is_empty())
+        .or_else(|| is_opencode(profile).then_some("low"))
+}
+
+/// One completion: system + a single user prompt → text.
 pub async fn complete(profile: &LlmProfile, system: &str, user: &str, max_tokens: u32) -> Result<String, LlmError> {
+    complete_messages(profile, system, &[LlmTurn::user(user)], max_tokens, None).await
+}
+
+/// Chat completion with optional conversation turns and a routing session.
+pub async fn complete_messages(
+    profile: &LlmProfile,
+    system: &str,
+    messages: &[LlmTurn],
+    max_tokens: u32,
+    session: Option<&str>,
+) -> Result<String, LlmError> {
     if profile.api_key.is_empty() && profile.kind == ProviderKind::Anthropic {
         return Err(LlmError::Config("api key"));
     }
@@ -143,11 +271,20 @@ pub async fn complete(profile: &LlmProfile, system: &str, user: &str, max_tokens
     let base = profile.base_url.trim_end_matches('/');
     match profile.kind {
         ProviderKind::Anthropic => {
+            let turns: Vec<Value> = messages
+                .iter()
+                .map(|m| json!({"role": m.role, "content": m.content}))
+                .collect();
             let mut body = json!({
                 "model": profile.model,
                 "max_tokens": max_tokens,
-                "system": system,
-                "messages": [{"role": "user", "content": user}],
+                // A cache breakpoint on the stable system + rules prefix.
+                "system": [{
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }],
+                "messages": turns,
                 // Re-run declined requests on Anthropic's recommended fallback model.
                 "fallbacks": "default",
             });
@@ -158,15 +295,17 @@ pub async fn complete(profile: &LlmProfile, system: &str, user: &str, max_tokens
             if let Some(ws) = profile.workspace_id.as_deref().filter(|w| !w.is_empty()) {
                 req = req.header("anthropic-workspace-id", ws);
             }
-            let resp = req
-                .header("x-api-key", &profile.api_key)
-                .header("anthropic-version", "2026-10-21")
-                .header("anthropic-beta", "server-side-fallback-2026-07-01")
-                // Needed when called straight from a browser (web build).
-                .header("anthropic-dangerous-direct-browser-access", "true")
-                .json(&body)
-                .send()
-                .await?;
+            let resp = with_timeout(
+                req.header("x-api-key", &profile.api_key)
+                    .header("anthropic-version", "2026-10-21")
+                    .header("anthropic-beta", "server-side-fallback-2026-07-01")
+                    // Needed when called straight from a browser (web build).
+                    .header("anthropic-dangerous-direct-browser-access", "true")
+                    .json(&body),
+                profile,
+            )
+            .send()
+            .await?;
             let v = check(resp).await?;
             if v["stop_reason"] == "refusal" {
                 return Err(LlmError::Refusal);
@@ -181,19 +320,24 @@ pub async fn complete(profile: &LlmProfile, system: &str, user: &str, max_tokens
             Ok(text)
         }
         ProviderKind::OpenAiCompatible => {
-            let body = json!({
+            let mut turns = vec![json!({"role": "system", "content": system})];
+            turns.extend(messages.iter().map(|m| json!({"role": m.role, "content": m.content})));
+            let mut body = json!({
                 "model": profile.model,
                 "max_tokens": max_tokens,
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": user},
-                ],
+                "messages": turns,
             });
+            if let Some(effort) = reasoning_effort(profile) {
+                body["reasoning_effort"] = json!(effort);
+            }
             let mut req = http.post(format!("{base}/chat/completions")).json(&body);
+            if let Some(session) = opencode_session(profile, session) {
+                req = req.header("x-opencode-session", session);
+            }
             if !profile.api_key.is_empty() {
                 req = req.bearer_auth(&profile.api_key);
             }
-            let v = check(req.send().await?).await?;
+            let v = check(with_timeout(req, profile).send().await?).await?;
             Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().to_string())
         }
     }
@@ -240,19 +384,52 @@ pub fn parse_choice(text: &str, options: usize) -> Result<Choice, LlmError> {
 
 /// Ask the model to pick one of `ctx.options`. Returns the chosen action.
 pub async fn decide(profile: &LlmProfile, ctx: &LlmContext) -> Result<(Value, Choice), LlmError> {
+    decide_with_memory(profile, ctx, &[], None).await
+}
+
+/// Decide with a short memory of this seat's recent choices and an optional
+/// match-scoped session id for provider routing/caching.
+pub async fn decide_with_memory(
+    profile: &LlmProfile,
+    ctx: &LlmContext,
+    memory: &[String],
+    session: Option<&str>,
+) -> Result<(Value, Choice), LlmError> {
     if ctx.options.len() == 1 {
         return Ok((ctx.options[0].action.clone(), Choice { index: 0, reason: "唯一选择".into() }));
     }
-    let text = complete(profile, SYSTEM, &prompt(ctx), 4096).await?;
+    let user = decision_prompt(ctx, memory);
+    let text = complete_messages(profile, &rules_system(SYSTEM, &ctx.rules), &[LlmTurn::user(user)], 4096, session).await?;
     let choice = parse_choice(&text, ctx.options.len())?;
     Ok((ctx.options[choice.index].action.clone(), choice))
 }
 
 /// Free-form coaching: explain the situation / review a hand.
 pub async fn explain(profile: &LlmProfile, ctx: &LlmContext, question: &str) -> Result<String, LlmError> {
-    let system = "你是一名耐心的牌类教练。用简洁的中文回答，给出具体建议与理由，不超过200字。";
-    let user = format!("{}\n\n玩家的问题：{question}", prompt(ctx));
-    complete(profile, system, &user, 4096).await
+    explain_with_history(profile, ctx, question, &[], None).await
+}
+
+/// Coaching with a real multi-turn conversation (bounded by the caller).
+pub async fn explain_with_history(
+    profile: &LlmProfile,
+    ctx: &LlmContext,
+    question: &str,
+    history: &[LlmTurn],
+    session: Option<&str>,
+) -> Result<String, LlmError> {
+    let system = rules_system(COACH, &ctx.rules);
+    let turns: Vec<LlmTurn> = history
+        .iter()
+        .filter(|t| t.role == "user" || t.role == "assistant")
+        .map(|t| LlmTurn { role: t.role.clone(), content: t.content.chars().take(2000).collect() })
+        .collect();
+    let start = turns.len().saturating_sub(COACH_HISTORY_MESSAGES);
+    let mut messages = turns[start..].to_vec();
+    if messages.first().is_some_and(|m| m.role != "user") {
+        messages.remove(0);
+    }
+    messages.push(LlmTurn::user(format!("{}\n\n玩家的问题：{question}", situation_prompt(ctx))));
+    complete_messages(profile, &system, &messages, 4096, session).await
 }
 
 /// Model ids offered by an OpenAI-compatible provider (`GET {base}/models`).
@@ -265,7 +442,7 @@ pub async fn list_models(profile: &LlmProfile) -> Result<Vec<String>, LlmError> 
             if !profile.api_key.is_empty() {
                 req = req.bearer_auth(&profile.api_key);
             }
-            check(req.send().await?).await?
+            check(with_timeout(req, profile).send().await?).await?
         }
         ProviderKind::Anthropic => {
             let mut req = http.get(format!("{base}/v1/models"));
@@ -276,7 +453,7 @@ pub async fn list_models(profile: &LlmProfile) -> Result<Vec<String>, LlmError> 
                 .header("x-api-key", &profile.api_key)
                 .header("anthropic-version", "2026-10-21")
                 .header("anthropic-dangerous-direct-browser-access", "true");
-            check(req.send().await?).await?
+            check(with_timeout(req, profile).send().await?).await?
         }
     };
     Ok(v["data"]
@@ -415,8 +592,8 @@ mod tests {
         assert_eq!(body["model"], "m");
         assert_eq!(body["max_tokens"], 4096);
         assert_eq!(body["messages"][0]["role"], "system");
-        assert_eq!(body["messages"][0]["content"], SYSTEM);
-        assert_eq!(body["messages"][1]["content"], prompt(&ctx(3)));
+        assert_eq!(body["messages"][0]["content"], rules_system(SYSTEM, "规则R"));
+        assert_eq!(body["messages"][1]["content"], situation_prompt(&ctx(3)));
         // With a key: bearer auth.
         let profile = LlmProfile { api_key: "k1".into(), ..openai(&server.root) };
         decide(&profile, &ctx(3)).await.unwrap();
@@ -424,6 +601,125 @@ mod tests {
         // A reply without content parses as nothing.
         let empty = fake(200, r#"{"choices":[]}"#).await;
         assert!(matches!(decide(&openai(&empty.root), &ctx(3)).await, Err(LlmError::Unparseable(t)) if t.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn opencode_go_requests_send_a_stable_session_header() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"1"}}]}"#).await;
+        let profile = LlmProfile {
+            base_url: format!("{}/v1", server.root),
+            model: "opencode-model".into(),
+            ..presets()[3].clone()
+        };
+        assert_eq!(profile.id, "opencode-go");
+        decide(&profile, &ctx(2)).await.unwrap();
+        decide(&profile, &ctx(2)).await.unwrap();
+        let session = |req: &str| {
+            let lower = req.to_lowercase();
+            lower
+                .lines()
+                .find(|l| l.starts_with("x-opencode-session:"))
+                .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+        };
+        let first = session(&server.request(0)).expect("OpenCode Go requests carry a session id");
+        assert!(first.starts_with("playcard-"), "{first}");
+        assert_eq!(Some(first), session(&server.request(1)), "the session is stable across moves");
+
+        // A different model starts a different conversation; other providers are untouched.
+        let changed = LlmProfile { model: "other-model".into(), ..profile.clone() };
+        decide(&changed, &ctx(2)).await.unwrap();
+        assert_ne!(session(&server.request(2)), session(&server.request(0)));
+        let plain = fake(200, r#"{"choices":[{"message":{"content":"1"}}]}"#).await;
+        decide(&openai(&plain.root), &ctx(2)).await.unwrap();
+        assert!(!plain.request(0).to_lowercase().contains("x-opencode-session"));
+    }
+
+    #[tokio::test]
+    async fn openai_compatible_reasoning_effort_is_forwarded() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"1"}}]}"#).await;
+        let profile = LlmProfile { effort: Some("none".into()), ..openai(&server.root) };
+        decide(&profile, &ctx(2)).await.unwrap();
+        assert_eq!(body_of(&server.request(0))["reasoning_effort"], "none");
+
+        // An empty value means "use the provider's default" and is omitted.
+        let profile = LlmProfile { effort: Some(String::new()), ..openai(&server.root) };
+        complete(&profile, "s", "u", 10).await.unwrap();
+        assert!(body_of(&server.request(1)).get("reasoning_effort").is_none());
+
+        // OpenCode Go profiles saved before this option existed still get low.
+        let profile = LlmProfile {
+            effort: None,
+            base_url: format!("{}/v1", server.root),
+            model: "m".into(),
+            ..presets()[3].clone()
+        };
+        complete(&profile, "s", "u", 10).await.unwrap();
+        assert_eq!(body_of(&server.request(2))["reasoning_effort"], "low");
+    }
+
+    #[tokio::test]
+    async fn decision_memory_is_short_and_in_the_prompt() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"1"}}]}"#).await;
+        let memory = vec!["出对子（压住下家）".to_string(), "不出（保留炸弹）".to_string()];
+        let (_, choice) = decide_with_memory(&openai(&server.root), &ctx(2), &memory, Some("match-1"))
+            .await
+            .unwrap();
+        let body = body_of(&server.request(0));
+        let user = body["messages"][1]["content"].as_str().unwrap();
+        assert!(user.contains("出对子（压住下家）") && user.contains("不出（保留炸弹）"), "{user}");
+        assert!(user.contains("局面：\n局面S"), "{user}");
+        assert_eq!(decision_summary(&ctx(2), &choice), "opt1");
+    }
+
+    #[tokio::test]
+    async fn coach_history_is_sent_as_a_real_conversation() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"继续压。"}}]}"#).await;
+        let history = vec![
+            LlmTurn::user("第一问"),
+            LlmTurn::assistant("第一答"),
+        ];
+        let text = explain_with_history(&openai(&server.root), &ctx(2), "现在呢？", &history, Some("match-1"))
+            .await
+            .unwrap();
+        assert_eq!(text, "继续压。");
+        let body = body_of(&server.request(0));
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 4, "system + 2 history turns + current question");
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!((messages[1]["role"].as_str(), messages[1]["content"].as_str()), (Some("user"), Some("第一问")));
+        assert_eq!((messages[2]["role"].as_str(), messages[2]["content"].as_str()), (Some("assistant"), Some("第一答")));
+        assert!(messages[3]["content"].as_str().unwrap().ends_with("玩家的问题：现在呢？"));
+        // The match session is forwarded to OpenCode Go.
+        let profile = LlmProfile {
+            base_url: format!("{}/v1", server.root),
+            model: "m".into(),
+            ..presets()[3].clone()
+        };
+        explain_with_history(&profile, &ctx(2), "再问", &history, Some("match-2")).await.unwrap();
+        let req = server.request(1);
+        let lower = req.to_lowercase();
+        assert!(lower.lines().any(|l| l.starts_with("x-opencode-session: playcard-")), "{req}");
+    }
+
+    #[tokio::test]
+    async fn opencode_sessions_change_with_the_match() {
+        let server = fake(200, r#"{"choices":[{"message":{"content":"1"}}]}"#).await;
+        let profile = LlmProfile {
+            base_url: format!("{}/v1", server.root),
+            model: "m".into(),
+            ..presets()[3].clone()
+        };
+        let session = |req: &str| {
+            req.to_lowercase()
+                .lines()
+                .find(|l| l.starts_with("x-opencode-session:"))
+                .map(|l| l.split_once(':').unwrap().1.trim().to_string())
+        };
+        decide_with_memory(&profile, &ctx(2), &[], Some("match-a")).await.unwrap();
+        decide_with_memory(&profile, &ctx(2), &[], Some("match-b")).await.unwrap();
+        let a = session(&server.request(0)).unwrap();
+        let b = session(&server.request(1)).unwrap();
+        assert_ne!(a, b, "a new match gets a new routing session");
     }
 
     #[tokio::test]
@@ -449,9 +745,10 @@ mod tests {
         assert!(!lower.contains("anthropic-workspace-id"), "no workspace header unless configured");
         let body = body_of(&req);
         assert_eq!(body["model"], presets()[0].model);
-        assert_eq!(body["system"], SYSTEM);
+        assert_eq!(body["system"][0]["text"], rules_system(SYSTEM, "规则R"));
+        assert_eq!(body["system"][0]["cache_control"], json!({"type": "ephemeral"}));
         assert_eq!(body["output_config"], json!({"effort": "low"}));
-        assert_eq!(body["messages"], json!([{"role": "user", "content": prompt(&ctx(3))}]));
+        assert_eq!(body["messages"], json!([{"role": "user", "content": situation_prompt(&ctx(3))}]));
 
         // Workspace header when set (an empty one counts as unset); no effort → no output_config.
         let profile = LlmProfile { workspace_id: Some("ws-1".into()), effort: None, ..claude(&server.root) };
@@ -527,8 +824,10 @@ mod tests {
         assert_eq!(text, "先出对子。");
         let body = body_of(&server.request(0));
         let user = body["messages"][0]["content"].as_str().unwrap();
-        assert!(user.starts_with(&prompt(&ctx(2))) && user.ends_with("玩家的问题：该出什么？"), "{user}");
-        assert!(body["system"].as_str().unwrap().contains("教练"));
+        assert!(user.starts_with(&situation_prompt(&ctx(2))) && user.ends_with("玩家的问题：该出什么？"), "{user}");
+        let system = body["system"][0]["text"].as_str().unwrap();
+        assert!(system.contains("教练") && system.contains("规则R"), "{system}");
+        assert_eq!(body["system"][0]["cache_control"], json!({"type": "ephemeral"}));
     }
 
     #[tokio::test]
@@ -568,10 +867,17 @@ mod tests {
             assert!(!p.name.is_empty());
             assert_eq!(p.timeout_secs, 45);
             assert_eq!(p.workspace_id, None);
-            assert_eq!(p.effort.is_some(), p.kind == ProviderKind::Anthropic, "{}: effort is Claude-only", p.id);
+            assert!(
+                p.effort.as_deref().map_or(true, |e| ["none", "low", "medium", "high"].contains(&e)),
+                "{}: unexpected effort {:?}",
+                p.id,
+                p.effort
+            );
         }
         assert_eq!(ps[0].kind, ProviderKind::Anthropic);
         assert!(ps[1..].iter().all(|p| p.kind == ProviderKind::OpenAiCompatible));
+        assert_eq!(ps[0].effort.as_deref(), Some("low"));
+        assert_eq!(ps[3].effort.as_deref(), Some("low"), "OpenCode Go thinks less by default");
         assert!(ps.iter().filter(|p| p.kind == ProviderKind::OpenAiCompatible).all(|p| !p.base_url.ends_with('/')));
         // Profiles saved by older versions omit the optional fields.
         let p: LlmProfile = serde_json::from_value(json!({

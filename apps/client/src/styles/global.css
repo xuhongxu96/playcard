@@ -448,6 +448,9 @@ h3 {
 .toast.error {
   border-left: 4px solid var(--danger);
 }
+.toast.warning {
+  border-left: 4px solid var(--gold);
+}
 .overlay {
   position: fixed;
   inset: 0;

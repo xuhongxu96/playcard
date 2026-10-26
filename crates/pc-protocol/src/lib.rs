@@ -3,7 +3,7 @@
 //! sends each client the view of its own seat.
 
 use pc_core::{GameMeta, Level, Outcome, RuleError, Seat};
-use pc_llm::LlmProfile;
+use pc_llm::{LlmProfile, LlmTurn};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ts_rs::TS;
@@ -85,7 +85,20 @@ pub enum ClientMsg {
     Query { id: u32, query: Value },
     /// Ask the host to call an LLM on my behalf (web clients cannot make
     /// cross-origin requests). The profile is only sent to the LAN host.
-    LlmExplain { id: u32, profile: LlmProfile, game: String, view: Value, seat: Seat, question: String },
+    LlmExplain {
+        id: u32,
+        profile: LlmProfile,
+        game: String,
+        view: Value,
+        seat: Seat,
+        question: String,
+        /// Earlier coach turns in this match (bounded by the client).
+        #[serde(default)]
+        history: Vec<LlmTurn>,
+        /// Match-scoped routing/caching key.
+        #[serde(default)]
+        session: Option<String>,
+    },
     LlmListModels { id: u32, profile: LlmProfile },
     Chat { text: String },
     Ping { t: f64 },
@@ -103,6 +116,9 @@ pub enum ServerMsg {
     LlmExplain { id: u32, text: Option<String>, error: Option<String> },
     /// Result of [`ClientMsg::LlmListModels`].
     LlmListModels { id: u32, models: Vec<String>, error: Option<String> },
+    /// A non-fatal host notice, e.g. an LLM seat falling back to a local bot.
+    /// `code` is stable for translation (with `args`); `message` is a Chinese fallback.
+    Notice { code: String, message: String, args: Vec<String> },
     /// `code` is stable for translation (with `args`); `message` is a Chinese fallback.
     Error { code: String, message: String, args: Vec<String> },
     /// `seat` is the sender's seat (for showing emotes at their place).
@@ -226,6 +242,8 @@ mod tests {
                     view: json!({}),
                     seat: 0,
                     question: "怎么打？".into(),
+                    history: vec![LlmTurn::user("上一问"), LlmTurn::assistant("上一答")],
+                    session: Some("match-1".into()),
                 },
                 "llmExplain",
             ),
@@ -273,6 +291,7 @@ mod tests {
             (ServerMsg::QueryResult { id: 2, result: Err(RuleError::Illegal("no".into())) }, "queryResult"),
             (ServerMsg::QueryResult { id: 3, result: Err(RuleError::NotYourTurn) }, "queryResult"),
             (ServerMsg::Error { code: "seatEmpty".into(), message: "座位 2".into(), args: vec!["2".into()] }, "error"),
+            (ServerMsg::Notice { code: "llmFallback".into(), message: "改用本地 AI".into(), args: vec!["2".into(), "超时".into()] }, "notice"),
             (ServerMsg::Chat { from: "a".into(), seat: Some(1), text: "b".into() }, "chat"),
             (ServerMsg::Pong { t: 0.25 }, "pong"),
         ];
